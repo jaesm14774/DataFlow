@@ -1,5 +1,16 @@
+import re
+import time
+
+import requests
+
+from airflow.exceptions import AirflowSkipException
+
 from stock.collect_logic import *
 from lib.notify import discord_notifier
+
+
+class TwseUnavailable(Exception):
+    """TWSE 網站維護中、逾時或連不上（暫時性問題，不是程式或資料格式錯誤）。"""
 
 
 class StockLotteryCollectProcess(StockCollectLogic):
@@ -26,7 +37,10 @@ class StockLotteryCollectProcess(StockCollectLogic):
         '承銷價(元)':'申購價格'
     }
     app_name='stock_lottery'
-    
+    fetch_timeout=60
+    fetch_max_attempts=3
+    fetch_retry_wait=15
+
     def republic_of_china_date_transform(self,dt):
         """
         時間處理函數
@@ -37,10 +51,49 @@ class StockLotteryCollectProcess(StockCollectLogic):
         
         return '-'.join(dt)
 
+    def _fetch_lottery_json(self,url):
+        """
+        TWSE 這個端點偶爾很慢（接近 20 秒）或回維護頁（HTML，HTTP 200），
+        所以重試並確認回來的是 JSON，失敗時給出明確的錯誤訊息。
+        """
+        last_error=None
+        for attempt in range(1,self.fetch_max_attempts+1):
+            try:
+                a=requests.post(url,headers=self.headers,timeout=self.fetch_timeout)
+                a.raise_for_status()
+                try:
+                    data=a.json()
+                except ValueError:
+                    body=a.content.decode('utf-8',errors='replace')
+                    title=re.search(r'<title>(.*?)</title>',body,flags=re.S)
+                    title=title.group(1).strip() if title else body[:100]
+                    raise ValueError(
+                        f'TWSE 回傳非 JSON（Content-Type={a.headers.get("content-type")}，'
+                        f'頁面標題={title}），可能網站維護中')
+            except (requests.RequestException,ValueError) as e:
+                # 4xx（429 除外）多半是端點改了或被擋，不是暫時性問題，直接當真正的錯誤
+                if isinstance(e,requests.HTTPError) and e.response is not None \
+                        and e.response.status_code<500 and e.response.status_code!=429:
+                    raise
+                last_error=e
+                print(f'[樂透通知] 第 {attempt}/{self.fetch_max_attempts} 次取得失敗 | {type(e).__name__}: {e}')
+                if attempt<self.fetch_max_attempts:
+                    time.sleep(self.fetch_retry_wait*attempt)
+                continue
+
+            # 格式變了不是暫時性問題，重試沒用，直接當真正的錯誤
+            if not isinstance(data,dict):
+                raise ValueError(f'TWSE 回傳 JSON 不是物件：{type(data).__name__}')
+            if 'data' not in data or 'fields' not in data:
+                raise ValueError(f'TWSE 回傳 JSON 缺少 data/fields，stat={data.get("stat")}')
+            return data
+
+        raise TwseUnavailable(
+            f'TWSE 重試 {self.fetch_max_attempts} 次仍無法取得資料：{type(last_error).__name__}: {last_error}')
+
     def collect_lottery(self,year):
         url=f'https://www.twse.com.tw/rwd/zh/announcement/publicForm?date={year}0101&response=json'
-        a=requests.post(url,headers=self.headers, timeout=20)
-        df=a.json()
+        df=self._fetch_lottery_json(url)
         df=pd.DataFrame(df['data'],columns=[col_name.strip() for col_name in df['fields']]).reset_index(drop=True)
         
         #deal error format
@@ -158,6 +211,12 @@ class StockLotteryCollectProcess(StockCollectLogic):
             
             self.log_record.success = 1
             print('[樂透通知] 成功')
+        except TwseUnavailable as e:
+            # 證交所維護期間只留警告並跳過本次，不讓 DAG 變紅；下個交易日會重新抓整年資料補上
+            print(f'[樂透通知] 警告：證交所暫時無法取得資料，本次跳過 | {e}')
+            # success 維持 0，但在 process_execution_logs 留下原因，才分得出「跳過」和「程式當掉」
+            self.log_record.raise_error(f'[跳過] {e}')
+            raise AirflowSkipException(str(e))
         except Exception as e:
             self.log_record.raise_error(repr(e))
             print(f'[樂透通知] 失敗 | {type(e).__name__}: {e}')

@@ -13,6 +13,7 @@ from airflow.sensors.python import PythonSensor
 from airflow.timetables.trigger import CronTriggerTimetable
 from airflow.utils.trigger_rule import TriggerRule
 
+from lib.notify import airflow_failure_callbacks
 from source_extension.audit_runs import audit_source_run
 from source_extension.equity_order_flow import equity_order_flow_collection_finished
 from source_extension.registry import (
@@ -51,6 +52,7 @@ def _build_collection_dag(
             # stalling a 15-minute collection cadence for most of an interval.
             "retry_delay": pendulum.duration(minutes=2),
             "execution_timeout": pendulum.duration(minutes=30),
+            **airflow_failure_callbacks(),
         },
         tags=["source-extension", "approved-sources", cadence_tag],
     )
@@ -64,7 +66,8 @@ def _build_collection_dag(
         def discover_task():
             return discover_approved_source_keys(schedule_hint=schedule_hint)
 
-        @task(task_id="ingest_approved_source", pool="source_records_write")
+        # 每個來源單獨失敗不各發一則；run 內有來源失敗時 verify_collection_and_triggers 會 raise 並統一通知一次
+        @task(task_id="ingest_approved_source", pool="source_records_write", on_failure_callback=None)
         def ingest_task(source_key):
             return ingest_source(source_key)
 

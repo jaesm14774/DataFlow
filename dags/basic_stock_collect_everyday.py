@@ -28,6 +28,8 @@ default_args = {
         # If a task fails, retry it twice, 15 minutes apart
         'retries': 2,
         'retry_delay': datetime.timedelta(minutes=15),
+        # 第一次失敗就通知（最終失敗仍由各 task 的 on_failure_callback 通知）
+        'on_retry_callback': notify.task_custom_retry_function,
         'tags':'stock collect everyday',
         'do_xcom_push': True
     }

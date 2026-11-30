@@ -12,6 +12,7 @@ from airflow import DAG
 from airflow.operators.python import PythonOperator
 from airflow.timetables.trigger import CronTriggerTimetable
 
+from lib.notify import airflow_failure_callbacks
 from source_extension.rule_revalidation import run_weekly_revalidation
 
 with DAG(
@@ -25,6 +26,7 @@ with DAG(
     max_active_tasks=1,
     default_args={
         "owner": "jaesm14774",
+        **airflow_failure_callbacks(),
         "retries": 2,
         "retry_delay": pendulum.duration(minutes=10),
         "execution_timeout": pendulum.duration(hours=2),

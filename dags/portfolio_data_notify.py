@@ -5,6 +5,7 @@ from __future__ import annotations
 import pendulum
 from airflow.decorators import dag, task
 
+from lib.notify import airflow_failure_callbacks
 from portfolio_alerts import ensure_alert_rules, send_portfolio_notifications
 
 
@@ -18,6 +19,7 @@ from portfolio_alerts import ensure_alert_rules, send_portfolio_notifications
     max_active_runs=1,
     default_args={
         "owner": "jaesm14774",
+        **airflow_failure_callbacks(),
         "retries": 1,
         "retry_delay": pendulum.duration(minutes=10),
         "execution_timeout": pendulum.duration(minutes=20),

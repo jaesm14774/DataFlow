@@ -8,6 +8,7 @@ from airflow import DAG
 from airflow.operators.python import PythonOperator
 from airflow.utils.trigger_rule import TriggerRule
 
+from lib.notify import airflow_failure_callbacks
 from source_extension.market_signals import (
     capture_market_signal_snapshot,
     notify_market_signal_snapshot,
@@ -25,6 +26,7 @@ with DAG(
     max_active_tasks=2,
     default_args={
         "owner": "jaesm14774",
+        **airflow_failure_callbacks(),
         "retries": 2,
         "retry_delay": pendulum.duration(minutes=3),
         "execution_timeout": pendulum.duration(minutes=20),

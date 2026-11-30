@@ -30,7 +30,8 @@ def _ensure_runtime():
         print(f'[Youtube] DB 既有影片筆數={before_count}')
     return conn,cursor,engine
 
-youtube_key_list=pd.read_csv(youtube_token_path)['token'].tolist()
+youtube_key_list=pd.read_csv(youtube_token_path)['token'].dropna().astype(str).str.strip().tolist()
+youtube_key_list=[k for k in youtube_key_list if k]
 
 class YoutubeCrawler():
     bool_comment_comment=True
@@ -49,6 +50,9 @@ class YoutubeCrawler():
         self.http_session = requests.Session()
         self.delete_count = 0
         self.insert_count = 0
+        # Keys that hit a quota / invalid-key error during this run; skipped
+        # for the rest of the run so we don't burn a request on them per call.
+        self.dead_keys = set()
 
     def _get_json(self, url):
         response = self.http_session.get(url, timeout=20)
@@ -56,42 +60,77 @@ class YoutubeCrawler():
         self.n_query += 1
         return payload
 
+    # rateLimitExceeded is a transient per-second limit, handled separately
+    # (short sleep + retry, key stays alive) in _get_json_rotating.
+    _KEY_FAILURE_REASONS = {
+        'quotaExceeded', 'dailyLimitExceeded',
+        'keyInvalid', 'keyExpired', 'ipRefererBlocked', 'accessNotConfigured',
+    }
+
+    @classmethod
+    def _is_key_failure(cls, payload):
+        """True when the API error is about the key itself (quota / invalid),
+        i.e. another key may succeed. Content errors (commentsDisabled,
+        videoNotFound, ...) are not key failures."""
+        error = payload.get('error') if isinstance(payload, dict) else None
+        if not isinstance(error, dict):
+            return False
+        reasons = {e.get('reason') for e in error.get('errors', []) if isinstance(e, dict)}
+        reasons.discard(None)
+        if reasons:
+            # An explicit reason is authoritative (rateLimitExceeded messages
+            # also mention "quota" but the key is still healthy).
+            return bool(reasons & cls._KEY_FAILURE_REASONS)
+        message = str(error.get('message', '')).lower()
+        return error.get('code') in (400, 403) and ('quota' in message or 'api key' in message)
+
+    def _get_json_rotating(self, url_template):
+        """GET a YouTube Data API URL, rotating through API keys.
+
+        `url_template` carries a literal ``{key}`` placeholder. Keys that fail
+        for quota/invalid-key reasons are marked dead for the rest of the run
+        and the next live key is tried. Raises when every key is unusable so a
+        quota outage fails loudly instead of looking like "no data".
+        """
+        live_keys = [k for k in self.youtube_key_list if k not in self.dead_keys]
+        random.shuffle(live_keys)
+        last_payload = None
+        for youtube_key in live_keys:
+            payload = self._get_json(url_template.replace('{key}', youtube_key))
+            if 'rateLimitExceeded' in str(payload.get('error', '')) if isinstance(payload, dict) else False:
+                time.sleep(2)
+                payload = self._get_json(url_template.replace('{key}', youtube_key))
+            if self._is_key_failure(payload):
+                self.dead_keys.add(youtube_key)
+                last_payload = payload
+                print(f'[Youtube] API key 不可用（配額用盡或無效），剩餘可用 key='
+                      f'{len(self.youtube_key_list) - len(self.dead_keys)}/{len(self.youtube_key_list)}')
+                continue
+            return payload
+        error = (last_payload or {}).get('error', {}) if isinstance(last_payload, dict) else {}
+        raise RuntimeError(
+            'YouTube Data API: all API keys exhausted or invalid | '
+            f'code={error.get("code", "unknown")} '
+            f'message={str(error.get("message", "no live key"))[:200]}'
+        )
+
     #抓取頻道資訊
     def get_channel_info(self,channel_id):
         self.channel_id=channel_id
         
         domain_url=self.domain_url
 
-        # Each API key has its own daily quota; when one is exhausted try the
-        # remaining keys before failing the whole collection.
-        keys = list(self.youtube_key_list)
-        if not keys:
+        # Each API key has its own daily quota; exhausted keys are skipped
+        # (shared with the other endpoints via dead_keys) and the next key is
+        # tried before failing the whole collection.
+        if not self.youtube_key_list:
             raise RuntimeError('YouTube Data API key list is empty')
-        a = {}
-        response = None
-        random.shuffle(keys)
-        for key_index, youtube_key in enumerate(keys):
-            url=f'{domain_url}/channels?part={"snippet,statistics"}&id={channel_id}&key={youtube_key}'
-
-            #get json format of channel info
-            response = self.http_session.get(url, timeout=20)
-            a = response.json()
-            error = a.get('error') if isinstance(a, dict) else None
-            quota_exhausted = (
-                isinstance(error, dict)
-                and error.get('code') == 403
-                and 'quota' in str(error.get('message', '')).lower()
-            )
-            if quota_exhausted and key_index < len(keys) - 1:
-                self.n_query = self.n_query + 1
-                print(f'[Youtube] API key 配額用盡，改用下一把 key（{key_index + 1}/{len(keys)}）')
-                continue
-            break
+        a = self._get_json_rotating(
+            f'{domain_url}/channels?part={"snippet,statistics"}&id={channel_id}&key={{key}}'
+        )
 
         if not isinstance(a, dict):
             raise ValueError('YouTube Data API channels.list response must be a JSON object')
-
-        self.n_query=self.n_query+1
 
         if 'error' in a:
             error = a['error']
@@ -100,11 +139,6 @@ class YoutubeCrawler():
             raise RuntimeError(
                 f'YouTube Data API channels.list failed | '
                 f'code={error_code} message={error_message}'
-            )
-        if response.status_code >= 400:
-            raise RuntimeError(
-                f'YouTube Data API channels.list failed | '
-                f'http_status={response.status_code}'
             )
         page_info = a.get('pageInfo')
         if not isinstance(page_info, dict) or 'totalResults' not in page_info:
@@ -174,16 +208,12 @@ class YoutubeCrawler():
         channel_id: Unique channel id for youtube
         max_page: Get the last <max_page> th page for video id. If want all,then set max_page=None
         """
-        youtube_key=random.choice(self.youtube_key_list)
-        
-#         print('now:',youtube_key)
-        
         domain_url=self.domain_url
-        
-        #首先須先拿到upload_id
-        url=f'https://www.googleapis.com/youtube/v3/channels?part=contentDetails&id={channel_id}&key={youtube_key}'
 
-        a=self._get_json(url)
+        #首先須先拿到upload_id
+        url=f'https://www.googleapis.com/youtube/v3/channels?part=contentDetails&id={channel_id}&key={{key}}'
+
+        a=self._get_json_rotating(url)
 
         #沒有上傳任何影片
         if 'items' not in a.keys():
@@ -196,7 +226,7 @@ class YoutubeCrawler():
         #google容忍一次最多可以收集資料的數量
         max_result=50
 
-        url=f'{domain_url}/playlistItems?part=snippet&maxResults={max_result}&playlistId={upload_id}&key={youtube_key}'
+        url=f'{domain_url}/playlistItems?part=snippet&maxResults={max_result}&playlistId={upload_id}&key={{key}}'
 
         n_page=1
 
@@ -211,12 +241,12 @@ class YoutubeCrawler():
         while n_page<= max_page:
 
             if n_page == 1:
-                a=self._get_json(url)
+                a=self._get_json_rotating(url)
 
                 #假設發生錯誤
                 if 'error' in a.keys():
                     return []
-                
+
                 total_n=a['pageInfo']['totalResults']
 
                 #找到最終頁數，並更新max_page
@@ -228,14 +258,14 @@ class YoutubeCrawler():
                     max_page=temp_n
             else:
                 if nextPageToken is not None:
-                    a=self._get_json(f'{url}&pageToken={nextPageToken}')
+                    a=self._get_json_rotating(f'{url}&pageToken={nextPageToken}')
                 else: #沒有下一頁
                     deter=1
 
             #沒有下一頁跳出迴圈
             if deter == 1 and n_page != 1:
-                break  
-                
+                break
+
             if 'nextPageToken' in a.keys():
                 nextPageToken=a['nextPageToken']
             else:
@@ -251,11 +281,8 @@ class YoutubeCrawler():
     
     #抓取特定影片資訊(可以一次吃多個，最多50個，video id 必須要是list type)
     def get_videoinfo(self,video_id):
-        youtube_key=random.choice(self.youtube_key_list)
         domain_url=self.domain_url
-        
-#         print('now:',youtube_key)
-        
+
         assert isinstance(video_id,list),'video_id must be list type.Ex:["7wvNwOPprBE"]'
         
         #整理成最多50個一組
@@ -265,11 +292,18 @@ class YoutubeCrawler():
         v=[]
         
         for vid_r in video_r:
-            url=f'{domain_url}/videos?key={youtube_key}&part=snippet,statistics,contentDetails&id={vid_r}'
+            url=f'{domain_url}/videos?key={{key}}&part=snippet,statistics,contentDetails&id={vid_r}'
 
-            a=self._get_json(url)
-            
-            for part in a['items']:
+            a=self._get_json_rotating(url)
+
+            if 'error' in a:
+                error = a['error'] if isinstance(a['error'], dict) else {}
+                raise RuntimeError(
+                    f'YouTube Data API videos.list failed | '
+                    f'code={error.get("code", "unknown")} message={error.get("message", "unknown API error")}'
+                )
+
+            for part in a.get('items', []):
                 #video info
                 kind=part['kind']
                 created_at=part['snippet']['publishedAt']
@@ -349,16 +383,12 @@ class YoutubeCrawler():
     
     #抓取影片留言資訊
     def get_commentinfo(self,video_id,max_page=1):
-        youtube_key=random.choice(self.youtube_key_list)
-        
-#         print('now:',youtube_key)
-        
         domain_url=self.domain_url
-        
+
         #google容忍一次最多可以收集資料的數量
         max_result=100
 
-        url=f'{domain_url}/commentThreads?key={youtube_key}&part=snippet&videoId={video_id}&maxResults={max_result}&textFormat=plainText&order=time'
+        url=f'{domain_url}/commentThreads?key={{key}}&part=snippet&videoId={video_id}&maxResults={max_result}&textFormat=plainText&order=time'
 
         if max_page is None:
             max_page=99999
@@ -372,11 +402,11 @@ class YoutubeCrawler():
         #依據頁數，收集留言
         while n_page<= max_page:
             if n_page == 1:
-                a=self._get_json(url)
+                a=self._get_json_rotating(url)
                 # 註:youtube在commentthread沒有提供正確的result count，因此無法找到最終頁數，更新max_page
             else:
                 if nextPageToken is not None:
-                    a=self._get_json(f'{url}&pageToken={nextPageToken}')
+                    a=self._get_json_rotating(f'{url}&pageToken={nextPageToken}')
                 else: #沒有下一頁
                     deter=1
 
@@ -388,12 +418,12 @@ class YoutubeCrawler():
             #沒有下一頁跳出迴圈
             if deter == 1 and n_page != 1:
                 break
-            
+
             #假設此影片禁用留言，會產生error
-            if 'error' in a.keys(): 
+            if 'error' in a.keys():
                 return pd.DataFrame()
-            
-            for part in a['items']:
+
+            for part in a.get('items', []):
                 part=part['snippet']
                 kind=part['topLevelComment']['kind']
                 comment_id=part['topLevelComment']['id']
@@ -447,12 +477,10 @@ class YoutubeCrawler():
     
     #抓取留言的留言資訊
     def get_comment_comment(self,parent_id,max_page=1):
-        youtube_key=random.choice(self.youtube_key_list)
-        
         domain_url=self.domain_url
-        
+
         max_result=100
-        url=f'{domain_url}/comments?key={youtube_key}&part=snippet&maxResults={max_result}&parentId={parent_id}&textFormat=plainText'
+        url=f'{domain_url}/comments?key={{key}}&part=snippet&maxResults={max_result}&parentId={parent_id}&textFormat=plainText'
 
         if max_page is None:
             max_page=99999
@@ -466,24 +494,30 @@ class YoutubeCrawler():
         #依據頁數，收集留言的留言
         while n_page<= max_page:
             if n_page == 1:
-                a=self._get_json(url)
+                a=self._get_json_rotating(url)
                 # 註:youtube在commentthread沒有提供正確的result count，因此無法找到最終頁數，更新max_page
             else:
                 if nextPageToken is not None:
-                    a=self._get_json(f'{url}&pageToken={nextPageToken}')
+                    a=self._get_json_rotating(f'{url}&pageToken={nextPageToken}')
                 else: #沒有下一頁
                     deter=1
 
             #沒有下一頁跳出迴圈
             if deter == 1 and n_page != 1:
-                break  
-                
+                break
+
             if 'nextPageToken' in a.keys():
                 nextPageToken=a['nextPageToken']
             else:
                 nextPageToken=None
 
-            for part in a['items']:
+            #留言的留言查詢出錯（例如父留言已刪除）就略過
+            if 'error' in a.keys():
+                print(f'[Youtube] 留言的留言查詢失敗，略過 | parent_id={parent_id} | '
+                      f'{str(a.get("error"))[:200]}')
+                return pd.DataFrame()
+
+            for part in a.get('items', []):
                 kind=part['kind']
                 comment_id=part['id']
                 content=part['snippet']['textOriginal']

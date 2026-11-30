@@ -589,7 +589,7 @@ class StockThreeMainInvestorCollectProcess(StockCollectLogic):
         twse_url=f'https://www.twse.com.tw/rwd/zh/fund/T86?response=json&date={time_format}&selectType=ALL'
         print(f'[三大法人-上市] 請求日={time_format} | {twse_url}')
 
-        a=requests.get(twse_url, timeout=30)
+        a=requests.get(twse_url, timeout=90)
         a=a.json()
         #column name
         d1=pd.DataFrame(columns=a['fields'],data=a['data'])
@@ -610,7 +610,7 @@ class StockThreeMainInvestorCollectProcess(StockCollectLogic):
                 'sect': 'AL',
                 'date': temp_time_format,
                 'response': 'json'
-            }, timeout=20).json()
+            }, timeout=90).json()
         
         #column name
         col_name=[

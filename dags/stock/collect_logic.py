@@ -1007,6 +1007,14 @@ def order_by_volume(codes,volume_by_code):
     return sorted(codes,key=volume)
 
 
+def zero_volume_codes(volume,min_rows):
+    """當天成交量明確是 0 的證券代號。成交量表筆數太少（沒收完整）時回空集合，避免把有交易的股票誤當零量。"""
+    if volume is None or len(volume) < min_rows:
+        return set()
+    amount=pd.to_numeric(volume['成交量'],errors='coerce')
+    return set(volume.loc[amount == 0,'證券代號'])
+
+
 def is_captcha_image(resp):
     """驗證碼圖片請求是否真的拿到圖片（網站常回 404 的 HTML 錯誤頁，過去被當成圖片丟進影像處理而出錯）。"""
     content=getattr(resp,'content',b'') or b''
@@ -1038,7 +1046,12 @@ class StockBrokerInOutTWSECollectProcess(StockCollectLogic):
     allowedChars = '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ'
     # 驗證碼 CNN 單次正確率約 35%，所以每檔要重試；每檔最多 12 次時全部失敗的機率約 0.6%
     MAX_ATTEMPTS_PER_CODE=12
-    CAPTCHA_FETCH_TRIES=8  # 驗證碼圖片 404 的機率約 6 成，8 次都失敗的機率不到 2%
+    # 當天成交量是 0 的股票（停牌、全天無成交）網站沒有分點資料：即使驗證碼答對，回應頁也沒有下載連結
+    # （2026-12-01 的 1470：信心 0.99 卻一直「被拒絕」，當天成交量 0）。這種股票只試少數幾次就視為沒資料，
+    # 不用重打 12 次，被拒絕也不算進封鎖偵測（否則排在最後面的零量股票會誤觸發 10/20/40 分鐘暫停）。
+    ZERO_VOLUME_MAX_ATTEMPTS=3
+    ZERO_VOLUME_MIN_ROWS=100  # 當日成交量表至少要有這麼多筆才信任（表是空的或不完整時，每檔都像零量）
+    CAPTCHA_FETCH_TRIES=8 # 驗證碼圖片 404 的機率約 6 成，8 次都失敗的機率不到 2%
     # 連續這麼多次嘗試都失敗（35% 正確率下機率趨近 0）代表網站封鎖或改版：先暫停再試，
     # 暫停幾次仍不行就中止，不要再空轉好幾個小時。
     # 連續 30 次嘗試 0 次成功就判定被封鎖：驗證碼單次正確率約 4 成，全部答錯的機率 0.6^30≈0.00000022。
@@ -1083,6 +1096,7 @@ class StockBrokerInOutTWSECollectProcess(StockCollectLogic):
         try:
             volume=pd.read_sql_query(f"select 證券代號, 成交量 from 個股成交資訊 where 資料日期 = '{self.today}'",self.engine)
             self.twse_code=order_by_volume(self.twse_code,dict(zip(volume.證券代號,volume.成交量)))
+            self.zero_volume_codes=zero_volume_codes(volume,self.ZERO_VOLUME_MIN_ROWS)
             print(f'[券商進出-證交所] 已依當日成交量排序（有量的 {len(volume)} 檔），成交量大的先收')
         except Exception as e:
             print(f'[券商進出-證交所] 成交量排序失敗，維持原順序 | {type(e).__name__}: {e}')
@@ -1382,6 +1396,8 @@ class StockBrokerInOutTWSECollectProcess(StockCollectLogic):
         started=time.monotonic()
         targets=list(self.twse_code)
         result,no_data,given_up=[],[],[]
+        zero_volume=getattr(self,'zero_volume_codes',None) or set()
+        zero_volume_no_data=[]  # 當天零成交量、答案始終沒被接受而視為沒資料的股票（也在 no_data 內，另列方便複查）
         self.pending=[]  # 已收到、還沒寫進 DB 的結果
         self.rejected=[]  # 寫入時違反唯一鍵、重試也沒用的結果
         self._saved_delete=self._saved_insert=0
@@ -1397,7 +1413,10 @@ class StockBrokerInOutTWSECollectProcess(StockCollectLogic):
                 aborted=f'連續 {self._flush_failures} 次分批寫入 DB 都失敗'
                 break
             status='retry'
-            for attempt in range(1,self.MAX_ATTEMPTS_PER_CODE+1):
+            is_zero_volume=code in zero_volume
+            clean_rejections=True  # 每次嘗試都是網站乾淨地拒絕答案（沒有斷線、封鎖、解析失敗等其他問題）
+            max_attempts=min(self.ZERO_VOLUME_MAX_ATTEMPTS,self.MAX_ATTEMPTS_PER_CODE) if is_zero_volume else self.MAX_ATTEMPTS_PER_CODE
+            for attempt in range(1,max_attempts+1):
                 # 每次嘗試前都檢查時限（單檔最壞可能要 10 幾分鐘 x 12 次，不能只在檔與檔之間檢查）
                 if time.monotonic()-started > self.MAX_RUNTIME_SECONDS:
                     aborted=f'超過最長執行時間 {self.MAX_RUNTIME_SECONDS/3600:g} 小時'
@@ -1426,11 +1445,13 @@ class StockBrokerInOutTWSECollectProcess(StockCollectLogic):
                     status='no_data'
                     streak=0
                     break
+                if kind != 'retry' or payload != BSR_CAPTCHA_FAILED:
+                    clean_rejections=False
                 if kind == 'blocked':
                     streak=self.BLOCK_STREAK_LIMIT  # 明確的封鎖訊號：立刻暫停，不必累積失敗次數
                 elif kind == 'conn':
                     streak+=self.CONN_FAIL_WEIGHT  # 斷線比答錯驗證碼更像限流，加重但不直接暫停
-                elif payload != BSR_PARSE_FAILED:  # 解析失敗是改版而不是封鎖，不算進封鎖偵測
+                elif payload != BSR_PARSE_FAILED and not is_zero_volume:  # 解析失敗是改版、零量股被拒絕是沒資料，都不算進封鎖偵測
                     streak+=1
                 if attempts % self.PROGRESS_EVERY == 0:
                     print(f'[券商進出-證交所][進度] 嘗試 {attempts} 次 | 成功 {len(result)} 檔 | '
@@ -1450,7 +1471,12 @@ class StockBrokerInOutTWSECollectProcess(StockCollectLogic):
                     ok_since_pause=0
             if aborted:
                 break
-            if status == 'retry':
+            if status == 'retry' and is_zero_volume and clean_rejections:  # 斷線／封鎖／改版造成的失敗不能當成沒資料
+                zero_volume_no_data.append(code)
+                no_data.append(code)
+                status='no_data'
+                print(f'[券商進出-證交所] 證券代號={code} | 當天成交量 0，試了 {max_attempts} 次都沒有下載連結 → 視為沒有分點資料，不再重試')
+            elif status == 'retry':
                 given_up.append(code)
                 print(f'[券商進出-證交所] 證券代號={code} | 放棄 | 已嘗試 {self.MAX_ATTEMPTS_PER_CODE} 次')
             position+=1
@@ -1462,6 +1488,7 @@ class StockBrokerInOutTWSECollectProcess(StockCollectLogic):
             'attempts':attempts,'aborted':aborted,'unsaved':len(self.pending)+len(self.rejected),
             'already':getattr(self,'already_collected',0),
             'given_up_codes':given_up[:50],'unprocessed_codes':unprocessed[:50],
+            'zero_volume_no_data':len(zero_volume_no_data),'zero_volume_no_data_codes':zero_volume_no_data[:50],
         }
         print(f'[券商進出-證交所] 收集摘要 | 目標={len(targets)} 成功={len(result)} 無明細={len(no_data)} '
               f'放棄={len(given_up)} 未處理={len(unprocessed)} 嘗試次數={attempts} 中止原因={aborted or "無"}')

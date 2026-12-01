@@ -220,6 +220,59 @@ def test_a_stock_that_never_passes_is_given_up_and_recorded_not_hidden():
     assert summary["attempts"] == 6  # 5 attempts for A, 1 for B
 
 
+def test_zero_volume_codes_need_a_trustworthy_volume_table():
+    rows = pd.DataFrame({"證券代號": [f"{1000 + i}" for i in range(150)], "成交量": [5.0] * 150})
+    rows.loc[3, "成交量"] = 0.0
+    rows.loc[4, "成交量"] = None  # missing is not zero
+    assert cl.zero_volume_codes(rows, 100) == {"1003"}
+    assert cl.zero_volume_codes(rows.head(50), 100) == set()  # incomplete table: trust nothing
+    assert cl.zero_volume_codes(None, 100) == set()
+
+
+def test_a_zero_volume_stock_is_not_hammered_and_counts_as_no_data():
+    # 1470 on 2026-12-01: 99% confident answers, blank page every time, volume was 0 that day.
+    obj = _collector(["A", "Z"], {"A": [("ok", None)], "Z": [("retry", "驗證碼錯誤")]})
+    obj.zero_volume_codes = {"Z"}
+    obj.collect()
+    summary = obj.collect_summary
+    assert summary["attempts"] == 1 + Collector.ZERO_VOLUME_MAX_ATTEMPTS  # not 12
+    assert summary["no_data"] == 1 and summary["zero_volume_no_data_codes"] == ["Z"] and summary["given_up"] == 0
+
+
+@pytest.mark.parametrize("outcome", [("conn", "SSLError"), ("blocked", "疑似被封鎖"), ("retry", cl.BSR_PARSE_FAILED), ("retry", "RuntimeError")])
+def test_a_zero_volume_stock_failing_for_other_reasons_is_not_filed_as_no_data(outcome):
+    obj = _collector(["Z"], {"Z": [outcome]}, BLOCK_STREAK_LIMIT=1000)
+    obj.zero_volume_codes = {"Z"}
+    obj.collect()
+    summary = obj.collect_summary
+    assert summary["no_data"] == 0 and summary["given_up_codes"] == ["Z"]
+
+
+def test_a_zero_volume_stock_that_is_accepted_is_still_collected():
+    obj = _collector(["Z"], {"Z": [("retry", "x"), ("ok", None)]})
+    obj.zero_volume_codes = {"Z"}
+    obj.collect()
+    assert obj.collect_summary["ok"] == 1 and obj.collect_summary["zero_volume_no_data"] == 0
+
+
+def test_a_tail_of_zero_volume_stocks_does_not_look_like_a_block():
+    codes = ["A"] + [f"Z{i}" for i in range(40)]
+    script = {"A": [("ok", None)], **{c: [("retry", "驗證碼錯誤")] for c in codes[1:]}}
+    obj = _collector(codes, script, BLOCK_STREAK_LIMIT=10)
+    obj.zero_volume_codes = set(codes[1:])
+    obj.collect()
+    summary = obj.collect_summary
+    assert obj.sleeps == [] and not summary["aborted"]  # no 10/20/40 minute pauses, no abort
+    assert summary["zero_volume_no_data"] == 40 and summary["unprocessed"] == 0
+
+
+def test_a_stock_with_volume_is_still_retried_up_to_the_limit():
+    obj = _collector(["A"], {"A": [("retry", "x")]}, MAX_ATTEMPTS_PER_CODE=6, BLOCK_STREAK_LIMIT=1000)
+    obj.zero_volume_codes = {"OTHER"}
+    obj.collect()
+    assert obj.collect_summary["attempts"] == 6 and obj.collect_summary["given_up_codes"] == ["A"]
+
+
 def test_no_data_is_final_and_does_not_loop():
     obj = _collector(["A", "B"], {"A": [("no_data", None)], "B": [("ok", None)]})
     obj.collect()

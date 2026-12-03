@@ -11,7 +11,7 @@ from portfolio_alerts import ensure_alert_rules, send_portfolio_notifications
 
 @dag(
     dag_id="portfolio_data_notify",
-    description="檢查已啟用持股的重大事件、月營收與股利資料，依規則投遞通知。",
+    description="檢查已啟用持股的重大事件、月營收、股利與除權息預告資料，依規則投遞通知。",
     schedule=None,
     start_date=pendulum.datetime(2026, 8, 6, tz="Asia/Taipei"),
     catchup=False,

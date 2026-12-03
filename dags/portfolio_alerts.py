@@ -9,7 +9,9 @@ not affected.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
+from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
 from lib.notify import DiscordNotify, discord_notifier
@@ -19,6 +21,11 @@ from source_extension.schema import create_portfolio_schema
 
 NOTIFICATION_CHANNEL = "新聞即時通"
 MAX_ALERTS_PER_RUN = 20
+EXRIGHT_EVENT_TYPE = "corporate_action_preannouncement"
+# Single-payment dividend threshold of the NHI supplementary premium.
+NHI_DIVIDEND_THRESHOLD = 20000
+# Ex-dividend dates are Taiwan dates; the Airflow containers run on UTC.
+TAIPEI = dt.timezone(dt.timedelta(hours=8))
 APPROVED_SOURCE_KEYS = tuple(item["source_key"] for item in SOURCE_DEFINITIONS)
 SOURCE_LABELS = {
     "twse_company_events": "TWSE 上市公司重大訊息",
@@ -27,6 +34,8 @@ SOURCE_LABELS = {
     "tpex_monthly_revenue": "TPEx 上櫃公司月營收公開資料",
     "twse_dividends": "TWSE 上市公司股利公開資料",
     "tpex_dividends": "TPEx 上櫃公司股利公開資料",
+    "twse_exright_preannouncement_daily": "TWSE 上市除權除息預告",
+    "tpex_exright_preannouncement_daily": "TPEx 上櫃除權除息預告",
 }
 
 DEFAULT_ALERT_RULES: tuple[dict[str, Any], ...] = (
@@ -68,11 +77,63 @@ DEFAULT_ALERT_RULES: tuple[dict[str, Any], ...] = (
         "event_type": "dividend",
         "config": {"lookback_days": 45, "future_days": 365},
     },
+    {
+        "rule_key": "held_exright_preannouncement",
+        "rule_name": "持股除權息預告",
+        "event_type": EXRIGHT_EVENT_TYPE,
+        "config": {"future_days": 365},
+    },
 )
 
 
 def _now() -> dt.datetime:
     return dt.datetime.now().replace(microsecond=0)
+
+
+def _taipei_today() -> dt.date:
+    return dt.datetime.now(TAIPEI).date()
+
+
+def _sql_stock_code(column: str) -> str:
+    """SQL twin of normalize_stock_code.
+
+    A bare LPAD(x, 4, '0') also truncates, turning ETF 00850 into 0085.
+    """
+
+    return (
+        f"CASE WHEN CHAR_LENGTH(TRIM({column})) < 4 "
+        f"THEN LPAD(TRIM({column}), 4, '0') ELSE TRIM({column}) END"
+    )
+
+
+def _exright_details(record: dict[str, Any]) -> dict[str, Any]:
+    try:
+        details = json.loads(record.get("value_text") or "{}")
+    except ValueError:
+        return {}
+    return details if isinstance(details, dict) else {}
+
+
+def _exright_version_hash(record: dict[str, Any]) -> str:
+    """Ledger key that changes when the announced terms change.
+
+    The source record_hash only covers market, code and date, so an amount that
+    is published after the date would otherwise never be sent.
+    """
+
+    details = _exright_details(record)
+    terms = [
+        details.get(key)
+        for key in (
+            "action",
+            "cash_dividend_per_share",
+            "stock_dividend_ratio",
+            "subscription_ratio",
+            "subscription_price_per_share",
+        )
+    ]
+    text = f"{record['record_hash']}|{json.dumps(terms, ensure_ascii=False)}"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def normalize_stock_code(value: Any) -> str | None:
@@ -185,6 +246,8 @@ def _load_recent_records(
     revenue_days = int(config_by_event.get("monthly_revenue", {}).get("lookback_days", 90))
     dividend_days = int(config_by_event.get("dividend", {}).get("lookback_days", 45))
     dividend_future_days = int(config_by_event.get("dividend", {}).get("future_days", 365))
+    exright_future_days = int(config_by_event.get(EXRIGHT_EVENT_TYPE, {}).get("future_days", 365))
+    today = _taipei_today()
     cursor.execute(
         f"""
         SELECT source_records.id, source_records.source_key, source_records.record_hash,
@@ -200,7 +263,7 @@ def _load_recent_records(
         WHERE source_records.source_key IN ({source_placeholders})
           AND source_records.quality_status='ok'
           AND source_records.entity_type='stock'
-          AND LPAD(TRIM(source_records.entity_id), 4, '0') IN ({placeholders})
+          AND {_sql_stock_code("source_records.entity_id")} IN ({placeholders})
           AND (
               (
                   source_records.event_type='company_event'
@@ -222,6 +285,11 @@ def _load_recent_records(
                       )
                   )
               )
+              OR (
+                  source_records.event_type='corporate_action_preannouncement'
+                  AND source_records.effective_date >= %s
+                  AND source_records.effective_date <= %s
+              )
           )
         ORDER BY COALESCE(source_records.event_time, CAST(source_records.effective_date AS DATETIME)), source_records.id
         """,
@@ -236,22 +304,28 @@ def _load_recent_records(
             now + dt.timedelta(days=1),
             now.date() - dt.timedelta(days=dividend_days),
             now.date() + dt.timedelta(days=dividend_future_days),
+            today,
+            today + dt.timedelta(days=exright_future_days),
         ),
     )
     columns = [column[0] for column in cursor.description]
-    return [dict(zip(columns, row)) for row in cursor.fetchall()]
+    records = [dict(zip(columns, row)) for row in cursor.fetchall()]
+    for record in records:
+        if record["event_type"] == EXRIGHT_EVENT_TYPE:
+            record["record_hash"] = _exright_version_hash(record)
+    return records
 
 
 def _previous_revenue(cursor, record: dict[str, Any]) -> float | None:
     if record["effective_date"] is None:
         return None
     cursor.execute(
-        """
+        f"""
         SELECT metric_value
         FROM source_records
         WHERE source_key=%s AND event_type='monthly_revenue'
           AND quality_status='ok'
-          AND LPAD(TRIM(entity_id), 4, '0')=%s AND effective_date < %s
+          AND {_sql_stock_code("entity_id")}=%s AND effective_date < %s
         ORDER BY effective_date DESC, id DESC
         LIMIT 1
         """,
@@ -290,14 +364,56 @@ def evaluate_record(
 
     if rule["event_type"] == "dividend":
         return "出現新的股利／除權息資料"
+    if rule["event_type"] == EXRIGHT_EVENT_TYPE:
+        return "持股出現尚未到期的除權息預告"
     return None
+
+
+def _format_exright_lines(record: dict[str, Any], today: dt.date) -> list[str]:
+    details = _exright_details(record)
+    action = str(details.get("action") or "")
+    has_cash = "息" in action
+    has_rights = "權" in action
+    label = "除權息" if has_cash and has_rights else "除權" if has_rights else "除息"
+
+    ex_date = record.get("effective_date")
+    if isinstance(ex_date, dt.datetime):
+        ex_date = ex_date.date()
+    if isinstance(ex_date, dt.date):
+        days = (ex_date - today).days
+        when = f"還有 {days} 天" if days > 0 else "就是今天，今天才買進不參與本次分配"
+        lines = [f"{label}交易日：{ex_date:%Y/%m/%d}（{when}）"]
+        if days > 0:
+            lines.append(f"參與條件：{label}交易日前一個交易日收盤時持有")
+    else:
+        lines = [f"{label}交易日：未提供"]
+
+    if has_cash:
+        cash = details.get("cash_dividend_per_share")
+        if cash is None or float(cash) <= 0:
+            lines.append("每股／單位現金股利：尚未公布（公布後會再通知）")
+        else:
+            amount = Decimal(str(cash))
+            lines.append(f"每股／單位現金股利：{amount.normalize():f} 元")
+            if not has_rights:
+                units = int((NHI_DIVIDEND_THRESHOLD / amount).to_integral_value(ROUND_CEILING))
+                lines.append(
+                    f"二代健保：持有未滿 {units:,} 股／單位，本次單次股利達不到 2 萬元門檻；"
+                    "以上要看股利所得金額（ETF 只計 54C）"
+                )
+    if has_rights:
+        lines.append("本次含除權，二代健保門檻需連同股票股利另外確認")
+    return lines
 
 
 def _format_alert(alert: dict[str, Any], name: str, reason: str) -> str:
     record = alert["record"]
     code = normalize_stock_code(record["entity_id"]) or str(record["entity_id"])
-    display_name = sanitize_discord_text(name, 80)
     event_type = alert["rule"]["event_type"]
+    if event_type == EXRIGHT_EVENT_TYPE and name == code:
+        # The security master has no ETFs; the exchange notice carries the name.
+        name = str(record.get("title") or code).removesuffix(" 除權息預告")
+    display_name = sanitize_discord_text(name, 80)
     source_key = record["source_key"]
     lines = [
         "🚨 **持股資料警示｜自動偵測（非新聞）**",
@@ -306,7 +422,9 @@ def _format_alert(alert: dict[str, Any], name: str, reason: str) -> str:
 
     effective_date = record.get("effective_date")
     event_time = record.get("event_time")
-    if event_type == "monthly_revenue":
+    if event_type == EXRIGHT_EVENT_TYPE:
+        lines.extend(_format_exright_lines(record, _taipei_today()))
+    elif event_type == "monthly_revenue":
         if isinstance(effective_date, (dt.datetime, dt.date)):
             period = effective_date.strftime("%Y/%m")
         else:
@@ -327,7 +445,7 @@ def _format_alert(alert: dict[str, Any], name: str, reason: str) -> str:
         lines.append(f"資料日期：{sanitize_discord_text(event_date or '未提供', 30)}")
 
     lines.append(f"警示依據：{sanitize_discord_text(reason, 200)}")
-    if record.get("title") and event_type != "monthly_revenue":
+    if record.get("title") and event_type not in ("monthly_revenue", EXRIGHT_EVENT_TYPE):
         lines.append(f"標題：{sanitize_discord_text(record['title'])}")
     lines.append(f"資料來源：{SOURCE_LABELS.get(source_key, source_key)}")
     lines.append(f"原始資料：{sanitize_discord_text(record.get('source_url') or '未提供', 500)}")
@@ -374,8 +492,10 @@ def find_alerts(cursor, holdings: dict[str, str], rules: dict[str, dict[str, Any
 
     priority = {
         "held_company_material_event": 0,
-        "held_dividend_announcement": 1,
-        "held_revenue_warning": 2,
+        # Time-bound: must not be pushed out by the per-run cap.
+        "held_exright_preannouncement": 1,
+        "held_dividend_announcement": 2,
+        "held_revenue_warning": 3,
     }
     alerts.sort(key=lambda item: (priority.get(item["rule"]["rule_key"], 99), item["code"]))
     return alerts[:MAX_ALERTS_PER_RUN]

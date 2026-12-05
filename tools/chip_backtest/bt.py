@@ -23,6 +23,42 @@ def load_px():
     return px
 
 
+def total_return_index(px):
+    """Add f (reference price / previous close on corporate-action days), ratio (adjusted daily
+    price relative) and idx (cumulative total-return index) from data/corp_actions.parquet
+    (run15a). Raw columns are left untouched. Split-like gaps with no reference record are
+    treated as corporate actions (open->close move only)."""
+    px = px.copy()
+    ca = pd.read_parquet(f'{S}/corp_actions.parquet').drop_duplicates(['code', 'd', 'factor'])
+    days_by = {c: g.d.values for c, g in px.groupby('code')}
+    fmap = {}
+    for code, d, f in zip(ca.code, ca.d.values, ca.factor):
+        ds = days_by.get(code)
+        if ds is None: continue
+        i = np.searchsorted(ds, d)
+        if 0 < i < len(ds): fmap[(code, ds[i])] = fmap.get((code, ds[i]), 1.0) * f
+    px['f'] = [fmap.get(k, 1.0) for k in zip(px.code, px.d.values)]
+    g = px.groupby('code', sort=False)
+    px['ratio'] = px.c / (g.c.shift() * px.f)
+    px['seq'] = g.cumcount()
+    odd = ((px.ratio < 0.6) | (px.ratio > 1.7)) & (px.seq > 10)
+    print('corporate-action days applied', len(fmap), '| unexplained split-like gaps neutralised', int(odd.sum()))
+    px.loc[odd, 'ratio'] = (px.c / px.o)[odd]
+    px['ratio'] = px.ratio.fillna(1.0)
+    px['idx'] = px.groupby('code', sort=False).ratio.cumprod()
+    return px
+
+
+def load_adjusted_px():
+    """load_px() with o/h/l/c on a total-return basis; raw values kept as o_raw..c_raw."""
+    px = total_return_index(load_px())
+    k = px.idx / px.c
+    for col in 'ohlc':
+        px[col + '_raw'] = px[col]
+        px[col] = px[col] * k
+    return px
+
+
 def build_outcomes(px):
     """Per (code,d): forward outcomes of entering at next-day open."""
     out = []
@@ -65,7 +101,7 @@ def build_outcomes(px):
 
 def add_liquidity(px, res):
     px = px.copy()
-    px['val'] = px.c * px.v * 1000
+    px['val'] = px.get('c_raw', px.c) * px.v * 1000  # turnover is always in traded (raw) prices
     px['adv20'] = px.groupby('code').val.transform(lambda s: s.rolling(20, min_periods=15).mean())
     px['mom20'] = px.groupby('code').c.pct_change(20)
     px['mom60'] = px.groupby('code').c.pct_change(60)

@@ -50,26 +50,7 @@ def qualify(h, code, asof):
 
 
 def build_market():
-    px = bt.load_px()
-    ca = pd.read_parquet(f'{bt.S}/corp_actions.parquet')
-    ca = ca.drop_duplicates(['code', 'd', 'factor'])
-    days_by = {c: g.d.values for c, g in px.groupby('code')}
-    fmap = {}
-    for code, d, f in zip(ca.code, ca.d.values, ca.factor):
-        ds = days_by.get(code)
-        if ds is None: continue
-        i = np.searchsorted(ds, d)
-        if 0 < i < len(ds): fmap[(code, ds[i])] = fmap.get((code, ds[i]), 1.0) * f
-    px['f'] = [fmap.get(k, 1.0) for k in zip(px.code, px.d.values)]
-    g = px.groupby('code', sort=False)
-    px['ratio'] = px.c / (g.c.shift() * px.f)
-    px['seq'] = g.cumcount()
-    # split-like gap with no reference record: treat the overnight move as a corporate action
-    odd = ((px.ratio < 0.6) | (px.ratio > 1.7)) & (px.seq > 10)
-    print('corporate-action days applied', len(fmap), '| unexplained split-like gaps neutralised', int(odd.sum()))
-    px.loc[odd, 'ratio'] = (px.c / px.o)[odd]
-    px['ratio'] = px.ratio.fillna(1.0)
-    px['idx'] = px.groupby('code', sort=False).ratio.cumprod()
+    px = bt.total_return_index(bt.load_px())
     px['io'] = px.idx * px.o / px.c
     px['gap'] = px.o / (px.groupby('code', sort=False).c.shift() * px.f) - 1
     px['adv20'] = (px.c * px.v * 1000).groupby(px.code).transform(lambda s: s.rolling(20, min_periods=15).mean())

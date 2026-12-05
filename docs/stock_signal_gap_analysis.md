@@ -25,7 +25,7 @@
 | 董監持股與質押比（月）、處置/注意股、董監轉讓、除權息預告（含現增認購）、TAIFEX、季度獲利、上櫃借券餘額（`tpex_securities_borrowing_daily`）、可借券賣出額度（TWT96U，僅供給額度非餘額） | context-only | 僅 2026-10-05 起（`source_record_versions`） | 歷史太淺，IC 無意義；等累積後再登記 shadow 因子 |
 | 外資持股比（上櫃） | context-only | 2026-10 起 | 同上 |
 
-**價值因子歷史回測（2011-2026，`tools/chip_backtest/run9_value.py`、REPORT 第十節）**：`earnings_yield` 與假設反向（240 天 −2.4%，t −2.4）；`book_to_market` 同向（+4.1%，t 3.1，未達 3.5 門檻，且有存活者偏差，僅列線索）；`dividend_yield` 無效果且價格未還原不下結論。均不升級為規則、不翻轉預先登記的符號，交由 forward shadow 長期驗證。
+**價值因子歷史回測（2011-2026，`tools/chip_backtest/run9_value.py`、REPORT 第十節）**：`earnings_yield` 與假設反向（240 天 −2.4%，t −2.4）；`book_to_market` 同向（+4.1%，t 3.1，未達 3.5 門檻，且有存活者偏差，僅列線索）；`dividend_yield` 無效果且價格未還原不下結論。均不升級為規則、不翻轉預先登記的符號，交由 forward shadow 長期驗證。**2026-12-04 更正**：以還原價重跑後 `earnings_yield` 的反向消失（240 天 −0.5%，t −0.5）、`book_to_market` 降為 +3.4%（t 2.4）；新指標、投組回測與線上規則壓力測試見 REPORT 第十七～二十二節。
 
 ## B. 尚未收集（或需確認）
 

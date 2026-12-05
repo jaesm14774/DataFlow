@@ -18,7 +18,7 @@ from lib.taipei_time import taipei_now
 from lib.db_connection import MySQLConnection as _BaseMySQLConnection
 import boto3
 from io import StringIO
-from stock import margin_daily
+from stock import institutional, margin_daily
 from stock.parsing import clean_comma as _clean_comma, make_regular_date_format as _make_regular_date_format
 
 import os
@@ -557,7 +557,10 @@ class StockThreeMainInvestorCollectProcess(StockCollectLogic):
         nan_info=df[numeric_cols].isnull().sum()
         nan_cols=nan_info[nan_info>0]
         if len(nan_cols)>0:
-            print(f'[三大法人] 數值轉換含 NaN（來源缺值）| 欄位與筆數: {dict(nan_cols)}')
+            # 完整的官方回應沒有非數字格；照寫的話，分項會被當成 0 加總、合計寫成 NULL，任務卻回報成功
+            raise institutional.InstitutionalSourceError(
+                f"三大法人來源含非數字格 | 請求日={df['資料日期'].iloc[0]} | "
+                f"欄位與筆數={ {column:int(count) for column,count in nan_cols.items()} }")
         
         cdf['外資買進股數']=df.loc[:,[s for s in df.columns if s.find('外') != -1 and s.find('買進') != -1]].apply(pd.to_numeric,errors='coerce').sum(axis=1)
         cdf['外資賣出股數']=df.loc[:,[s for s in df.columns if s.find('外') != -1 and s.find('賣出') != -1]].apply(pd.to_numeric,errors='coerce').sum(axis=1)
@@ -583,50 +586,33 @@ class StockThreeMainInvestorCollectProcess(StockCollectLogic):
         
         return cdf
     
-    def collect(self):
-        #上市
+    def fetch_twse_payload(self):
         time_format=self.now_time.strftime('%Y%m%d')
         twse_url=f'https://www.twse.com.tw/rwd/zh/fund/T86?response=json&date={time_format}&selectType=ALL'
         print(f'[三大法人-上市] 請求日={time_format} | {twse_url}')
+        return requests.get(twse_url, timeout=90).json()
 
-        a=requests.get(twse_url, timeout=90)
-        a=a.json()
-        #column name
-        d1=pd.DataFrame(columns=a['fields'],data=a['data'])
-        d1['資料日期']=self.now_time.strftime('%Y-%m-%d')
+    def fetch_tpex_payload(self):
+        request_date=institutional.tpex_request_date(self.now_time)
+        print(f'[三大法人-上櫃] 請求日={request_date}')
+        return requests.post('https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade',
+            data={
+                'type': 'Daily',
+                'sect': 'AL',
+                'date': request_date,
+                'response': 'json'
+            }, timeout=90).json()
+
+    def collect(self):
+        day=self.now_time.date()
+
+        #上市
+        d1=institutional.twse_frame(self.fetch_twse_payload(),day)
         print(f'[三大法人-上市] 回傳筆數={len(d1)} | 欄位={list(d1.columns)}')
         d1=self.convert_three_mainforce_data_into_sql_format(df=d1,unique_pair=['證券代號'])
 
         #上櫃
-        time_format=self.now_time.strftime('%Y/%m/%d')
-        n=re.search(string=time_format,pattern=r'^(\d+)/').group(1)
-        temp_time_format=re.sub(string=time_format,pattern=n,
-                    repl=str(int(n)-1911))
-        print(f'[三大法人-上櫃] 請求日={temp_time_format}')
-        
-        response=requests.post('https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade',
-            data={
-                'type': 'Daily',
-                'sect': 'AL',
-                'date': temp_time_format,
-                'response': 'json'
-            }, timeout=90).json()
-        
-        #column name
-        col_name=[
-            '證券代號', '證券名稱', 
-            '外陸資買進股數(不含外資自營商)', '外陸資賣出股數(不含外資自營商)','外陸資買賣超股數(不含外資自營商)', 
-            '外資自營商買進股數', '外資自營商賣出股數', '外資自營商買賣超股數', 
-            '外資及陸資買進股數','外資及陸資賣出股數','外資及陸資買賣超股數',
-            '投信買進股數','投信賣出股數', '投信買賣超股數', 
-            '自營商買進股數(自行買賣)', '自營商賣出股數(自行買賣)','自營商買賣超股數(自行買賣)', 
-            '自營商買進股數(避險)', '自營商賣出股數(避險)', '自營商買賣超股數(避險)',
-            '自營商買進股數','自營商賣出股數','自營商買賣超股數', 
-            '三大法人買賣超股數'
-        ]
-        
-        d2=pd.DataFrame(response['tables'][0]['data'], columns = col_name)
-        d2['資料日期']=time_format
+        d2=institutional.tpex_frame(self.fetch_tpex_payload(),day)
         print(f'[三大法人-上櫃] 回傳筆數={len(d2)} | 欄位={list(d2.columns)}')
 
         #!!! 雷爆，外資及陸資買進股數=外陸資買進股數(不含外資自營商)+外資自營商買進股數
@@ -645,9 +631,11 @@ class StockThreeMainInvestorCollectProcess(StockCollectLogic):
         """
         delete insert
         """
-        if len(self.result)>0:
-            self.delete_count,self.insert_count=self.replace_by_keys(self.result,self.table_name,self._diff_table_name,
-                ['證券代號','資料日期'],self._select_columns)
+        if len(self.result)==0:
+            raise institutional.InstitutionalSourceError(
+                f'三大法人交易日寫入 0 筆 | 請求日={self.now_time.date()}')
+        self.delete_count,self.insert_count=self.replace_by_keys(self.result,self.table_name,self._diff_table_name,
+            ['證券代號','資料日期'],self._select_columns)
 
 
 class StockAllCodeDailyDealInfoCollectProcess(StockCollectLogic):

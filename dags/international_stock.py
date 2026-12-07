@@ -44,6 +44,26 @@ class StockInternationalCollectProcess(StockCollectLogic):
                 continue
         raise ValueError(f'Unsupported Yahoo index timestamp: {raw_time!r}')
     
+    @staticmethod
+    def change_sign_from_text(x):
+        """Yahoo 漲跌文字 -> 方向：下跌 -1、上漲 +1，無法判斷回傳 None。"""
+        text=str(x).strip()
+        if not any(ch.isdigit() for ch in text):
+            return None
+        if text.startswith('下跌') or text.startswith('-'):
+            return -1
+        if text.startswith('上漲') or text.startswith('+'):
+            return 1
+        return None
+
+    @staticmethod
+    def strip_change_words(x):
+        """去掉「上漲/下跌/持平」與正負號，只留數字(含 %)。"""
+        text=str(x).strip()
+        for word in ('上漲','下跌','持平','+','-'):
+            text=text.replace(word,'')
+        return text.strip()
+
     def collect(self):
         """
         爬蟲程式
@@ -102,6 +122,12 @@ class StockInternationalCollectProcess(StockCollectLogic):
         })
         data['create_date']=self.now_time.strftime('%Y-%m-%d')
 
+        # Yahoo 的漲跌欄位帶有「上漲/下跌」文字(如「下跌0.77%」)而非正負號，
+        # 這裡轉成純數字：下跌 -> "-0.77%"，上漲 -> "0.77%"
+        change_sign=data['diff'].map(self.change_sign_from_text)
+        for s in ['diff','variety']:
+            data[s]=data[s].map(self.strip_change_words)
+
         numeric_columns=['close','diff','open','yesterday_close','max','min']
         for s in numeric_columns:
             data[s]=data[s].map(lambda value: self.clean_comma(value,output_not_string=True))
@@ -110,13 +136,16 @@ class StockInternationalCollectProcess(StockCollectLogic):
         #修改時間格式
         y=format(self.now_time,'%Y')
         data['created_at']=data['created_at'].apply(self.transform_time,now_year=y)
-                
-        #因為yahoo符號用顏色代表，無法表現正負值，更改成正確數值
-        change_index=data[(data['close']<data['yesterday_close'])].index.tolist()
-        if len(change_index)>0:
-            data.loc[change_index,'diff']=data.loc[change_index,'diff'].astype('float')*(-1)
-            data.loc[change_index,'variety']='-'+data.loc[change_index,'variety']
-    
+
+        #沒有文字可判斷方向時，退回用收盤與昨收比較
+        for i in data.index:
+            if change_sign[i] is None:
+                change_sign[i]=-1 if data.at[i,'close']<data.at[i,'yesterday_close'] else 1
+        down_index=[i for i in data.index if change_sign[i]<0]
+        if len(down_index)>0:
+            data.loc[down_index,'diff']=data.loc[down_index,'diff'].astype('float').abs()*(-1)
+            data.loc[down_index,'variety']='-'+data.loc[down_index,'variety'].str.lstrip('-')
+
         self.data=data
     
     def save(self):

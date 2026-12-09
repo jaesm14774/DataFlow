@@ -509,6 +509,10 @@ def audit_source_run(
                 "quality_flags": [],
             }
 
+            if item["status"] == "deferred":
+                # Transient upstream refresh: not a failure, but this run
+                # holds no data from the source, so it needs review.
+                item["quality_flags"].append("upstream_refresh_deferred")
             if item["quarantined_count"] > 0:
                 item["quality_flags"].append("quarantined_records_present")
             if item["duplicate_count"] > 0:
@@ -881,7 +885,9 @@ def audit_source_run(
         reported_keys = {source["source_key"] for source in sources}
         missing_keys = sorted(expected_keys - reported_keys)
         missing_runtime_keys = sorted(runtime_expected_keys - registered_keys)
-        all_success = bool(sources) and all(source["status"] == "success" for source in sources)
+        all_success = bool(sources) and all(
+            source["status"] in {"success", "deferred"} for source in sources
+        )
         contract_drift_keys = sorted(
             source["source_key"] for source in sources
             if not source["runtime_contract_match"]

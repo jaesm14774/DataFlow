@@ -486,7 +486,13 @@ def _fetch_source_json_payload(
                         f"content_type={exc.response_content_type} "
                         f"bytes_received={total_bytes}"
                     )
-                    if "html" in exc.response_content_type.lower():
+                    # A 200 HTML block page, or a text/csv body from a JSON
+                    # endpoint (seen from TWSE as the same 686 bytes), is a
+                    # gateway hiccup that needs a real pause, not a 1-2s retry.
+                    # Outages longer than this pause are handled upstream by
+                    # registry.UPSTREAM_REFRESH_TOLERANT_SOURCES.
+                    content_type = exc.response_content_type.lower()
+                    if "html" in content_type or "csv" in content_type:
                         time.sleep(HTML_BODY_RETRY_BACKOFF_SECONDS * attempt)
                     else:
                         time.sleep(min(attempt, 2))

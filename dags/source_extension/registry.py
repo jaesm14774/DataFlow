@@ -2532,6 +2532,88 @@ def _airflow_lineage() -> dict[str, Any]:
         return {}
 
 
+# Sources whose endpoint is known to answer HTTP 200 with a non-JSON (text/csv)
+# body for a few minutes at a time, then recover on its own. One such run is
+# recorded as "deferred" instead of failing the DAG; if the last
+# UPSTREAM_REFRESH_MAX_CONSECUTIVE - 1 runs were already deferred/failed the
+# next one fails normally so a real endpoint change still alerts (~1 hour).
+UPSTREAM_REFRESH_TOLERANT_SOURCES = frozenset({"twse_quarterly_forecast_variance"})
+UPSTREAM_REFRESH_MAX_CONSECUTIVE = 4
+
+
+def _defer_if_upstream_refreshing(
+    cursor, conn, source: dict[str, Any], exc: Exception, started_at: dt.datetime,
+) -> dict[str, Any] | None:
+    """Record a transient upstream refresh as "deferred"; None means fail normally."""
+
+    source_key = source["source_key"]
+    content_type = str(getattr(exc, "response_content_type", "")).lower()
+    if (
+        source_key not in UPSTREAM_REFRESH_TOLERANT_SOURCES
+        or not isinstance(exc, json.JSONDecodeError)
+        or "csv" not in content_type
+    ):
+        return None
+    try:
+        conn.rollback()
+        # Newest row first; count one outcome per DAG run (its latest attempt)
+        # so an Airflow retry cannot make one run count twice.
+        cursor.execute(
+            "SELECT status, dag_run_id, id FROM source_runs WHERE source_key=%s "
+            "ORDER BY started_at DESC, id DESC LIMIT %s",
+            (source_key, UPSTREAM_REFRESH_MAX_CONSECUTIVE * 4),
+        )
+        lineage = _airflow_lineage()
+        current_run_id = lineage.get("dag_run_id")
+        latest_per_run: dict[Any, str] = {}
+        for status, dag_run_id, row_id in cursor.fetchall():
+            if current_run_id and dag_run_id == current_run_id:
+                continue  # this run's own earlier try is not "previous"
+            latest_per_run.setdefault(dag_run_id or f"row:{row_id}", str(status))
+        previous = list(latest_per_run.values())[: UPSTREAM_REFRESH_MAX_CONSECUTIVE - 1]
+        if len(previous) == UPSTREAM_REFRESH_MAX_CONSECUTIVE - 1 and all(
+            status in {"deferred", "failed"} for status in previous
+        ):
+            return None
+        _write_run(
+            cursor,
+            source_key=source_key,
+            started_at=started_at,
+            finished_at=_now(),
+            status="deferred",
+            http_status=getattr(exc, "http_status", None),
+            row_count=0,
+            accepted_count=0,
+            rejected_count=0,
+            duplicate_count=0,
+            **lineage,
+            error_message=(
+                "UpstreamRefreshing: endpoint returned a non-JSON body "
+                f"[source_response content_type={content_type[:128]} "
+                f"bytes_received={getattr(exc, 'response_bytes_received', 'unknown')}]; "
+                "retried on the next scheduled run"
+            ),
+        )
+        cursor.execute(
+            "UPDATE source_registry SET last_error=%s, updated_at=%s WHERE source_key=%s",
+            (
+                "UpstreamRefreshing: non-JSON body, deferred to next run",
+                _now(), source_key,
+            ),
+        )
+        conn.commit()
+    except Exception:  # noqa: BLE001 - fall back to the normal failure path
+        return None
+    print(f"[source_upstream_refreshing] source_key={source_key} deferred to next run")
+    return {
+        "source_key": source_key,
+        "status": "deferred",
+        "row_count": 0,
+        "accepted_count": 0,
+        "rejected_count": 0,
+    }
+
+
 def ingest_source(source: dict[str, Any] | str) -> dict[str, Any]:
     if isinstance(source, dict):
         source_key = str(source.get("source_key") or "").strip()
@@ -2761,6 +2843,9 @@ def ingest_source(source: dict[str, Any] | str) -> dict[str, Any]:
             "rejected_count": rejected_count,
         }
     except Exception as exc:
+        deferred = _defer_if_upstream_refreshing(cursor, conn, source, exc, started_at)
+        if deferred is not None:
+            return deferred
         try:
             conn.rollback()
             error_response = getattr(exc, "response", None)

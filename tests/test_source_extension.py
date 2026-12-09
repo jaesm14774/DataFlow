@@ -414,6 +414,48 @@ def test_html_body_from_json_endpoint_backs_off_before_retrying(monkeypatch):
     assert sleeps == [adapters.HTML_BODY_RETRY_BACKOFF_SECONDS]
 
 
+def test_csv_notice_from_json_endpoint_backs_off_before_retrying(monkeypatch):
+    """TWSE sometimes answers 200 text/csv instead of JSON; pause like HTML."""
+    sleeps = []
+    monkeypatch.setattr(adapters.time, "sleep", sleeps.append)
+    responses = [
+        _json_response(b"notice,only\n1,2\n", "text/csv"),
+        _json_response(b"notice,only\n1,2\n", "text/csv"),
+        _json_response(b'[{"Date":"1151106"}]', "application/json"),
+    ]
+    monkeypatch.setattr(adapters.requests, "get", lambda *a, **k: responses.pop(0))
+
+    payload, status = adapters._fetch_source_json_payload(
+        "twse_quarterly_forecast_variance", "https://example.invalid/x",
+        request_params=None, request_headers={},
+    )
+
+    assert payload == [{"Date": "1151106"}]
+    assert sleeps == [
+        adapters.HTML_BODY_RETRY_BACKOFF_SECONDS,
+        adapters.HTML_BODY_RETRY_BACKOFF_SECONDS * 2,
+    ]
+
+
+def test_truncated_octet_stream_json_keeps_the_short_retry(monkeypatch):
+    """Only html/csv bodies get the long pause; other labels are unchanged."""
+    sleeps = []
+    monkeypatch.setattr(adapters.time, "sleep", sleeps.append)
+    responses = [
+        _json_response(b'[{"Date":', "application/octet-stream"),
+        _json_response(b'[{"Date":"1151106"}]', "application/octet-stream"),
+    ]
+    monkeypatch.setattr(adapters.requests, "get", lambda *a, **k: responses.pop(0))
+
+    payload, _ = adapters._fetch_source_json_payload(
+        "taifex_futures_large_trader_positions_daily", "https://example.invalid/x",
+        request_params=None, request_headers={},
+    )
+
+    assert payload == [{"Date": "1151106"}]
+    assert sleeps == [1]
+
+
 def test_margin_rows_get_a_date_only_when_it_matches_official_quotes(monkeypatch):
     """MI_MARGN carries no date: infer it, but never guess."""
     source = next(

@@ -853,6 +853,8 @@ def _source_collection_issues(
             status_label = "回應本文不完整"
             if http_status is not None:
                 status_label += f"（HTTP {http_status}）"
+        elif str(row[3]) == "deferred":
+            status_label = "上游暫時回傳非 JSON，本輪延後，下一輪重抓"
         elif error_type == "ChunkedEncodingError":
             status_label = "回應本文中斷"
             if http_status is not None:

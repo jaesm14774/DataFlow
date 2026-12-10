@@ -134,16 +134,54 @@ class NewTalk(NewsLogic):
         except Exception:
             keyword=' '
 
+        author=' '
         try:
-            author=soup.find(class_='content_reporter').text.strip()
+            meta_author=soup.find('meta',{'property':'article:author'}) or soup.find('meta',{'name':'author'})
+            if meta_author and meta_author.get('content'):
+                author=meta_author['content'].strip()
+            if not author or author==' ':
+                for script in soup.find_all('script',{'type':'application/ld+json'}):
+                    try:
+                        payload=json.loads(script.string or script.get_text())
+                    except (TypeError,ValueError):
+                        continue
+                    pending=[payload]
+                    while pending and (not author or author==' '):
+                        node=pending.pop()
+                        if isinstance(node,dict):
+                            raw_author=node.get('author')
+                            if isinstance(raw_author,dict) and raw_author.get('name'):
+                                author=str(raw_author['name']).strip()
+                            elif isinstance(raw_author,list):
+                                names=[
+                                    str(item.get('name','')).strip() if isinstance(item,dict) else str(item).strip()
+                                    for item in raw_author
+                                ]
+                                author=';'.join(n for n in names if n)
+                            elif isinstance(raw_author,str) and raw_author.strip():
+                                author=raw_author.strip()
+                            pending.extend(
+                                value for value in node.values()
+                                if isinstance(value,(dict,list))
+                            )
+                        elif isinstance(node,list):
+                            pending.extend(node)
+            if not author or author==' ':
+                for sel in (
+                    '.news-article-meta__author-link',
+                    'address.news-article-meta__author',
+                    '.content_reporter',
+                    '.info .author',
+                    '.reporter',
+                ):
+                    author_el=soup.select_one(sel)
+                    if author_el and author_el.get_text(' ',strip=True):
+                        author=author_el.get_text(' ',strip=True)
+                        break
             if not author:
                 author=' '
         except Exception:
-            try:
-                author_el=soup.select_one('.info .author, .reporter')
-                author=author_el.text.strip() if author_el else ' '
-            except Exception:
-                author=' '
+            author=' '
 
         try:
             body=soup.find('div',{'itemprop':'articleBody'})

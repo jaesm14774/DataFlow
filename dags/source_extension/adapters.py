@@ -817,7 +817,10 @@ SOURCE_CONTRACTS = {
     ),
     "twse_margin_balance_daily": ("twse_json", "https://openapi.twse.com.tw/v1/exchangeReport/MI_MARGN"),
     "tpex_margin_balance_daily": ("tpex_json", "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance"),
-    "twse_trading_attention_daily": ("twse_json", "https://openapi.twse.com.tw/v1/announcement/notice"),
+    "twse_trading_attention_daily": (
+        "twse_json",
+        "https://www.twse.com.tw/rwd/zh/announcement/notice?response=json",
+    ),
     "twse_trading_disposition_daily": ("twse_json", "https://openapi.twse.com.tw/v1/announcement/punish"),
     "tpex_trading_attention_daily": (
         "tpex_json",
@@ -3505,6 +3508,60 @@ def _normalize_trading_status_snapshot(source, rows, allowed_codes, observed_dat
     return result
 
 
+def _twse_trading_attention_rwd_rows(payload: Any) -> list[dict[str, Any]]:
+    """Convert TWSE RWD announcement/notice JSON table to canonical trading_attention rows.
+
+    TWSE OpenAPI /v1/announcement/notice returns a single blank sentinel row on
+    every after-close run (0 records ever landed). The official RWD endpoint
+    returns the actual daily notice table; validate its header strictly so any
+    future layout drift fails loudly instead of silently writing 0 rows.
+    """
+
+    if not isinstance(payload, dict):
+        raise ValueError("TWSE trading-attention RWD response is not a JSON object")
+    if str(payload.get("stat") or "").upper() != "OK":
+        raise ValueError(
+            f"TWSE trading-attention RWD response is not OK: stat={payload.get('stat')!r}"
+        )
+    fields = payload.get("fields")
+    rows = payload.get("data")
+    expected_fields = [
+        "編號",
+        "證券代號",
+        "證券名稱",
+        "累計次數",
+        "注意交易資訊",
+        "日期",
+        "收盤價",
+        "本益比",
+    ]
+    if (
+        not isinstance(fields, list)
+        or [str(col).strip() for col in fields] != expected_fields
+        or not isinstance(rows, list)
+    ):
+        raise ValueError("TWSE trading-attention RWD field layout changed")
+    if len(rows) > MAX_SOURCE_ROWS:
+        raise ValueError("source row count exceeds limit")
+    converted: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) < len(expected_fields):
+            raise ValueError("TWSE trading-attention RWD row width mismatch")
+        converted.append(
+            {
+                "Number": str(row[0]).strip(),
+                "Code": str(row[1]).strip(),
+                "Name": str(row[2]).strip(),
+                "NumberOfAnnouncement": str(row[3]).strip(),
+                "TradingInfoForAttention": str(row[4]).strip(),
+                "Date": str(row[5]).strip(),
+                "ClosingPrice": str(row[6]).strip(),
+                "PE": str(row[7]).strip(),
+            }
+        )
+    return converted
+
+
 def fetch_and_normalize(
     source: dict[str, Any],
     allowed_stock_market_codes: set[tuple[str, str]] | None = None,
@@ -3656,12 +3713,17 @@ def fetch_and_normalize(
             request_headers=request_headers,
         )
     else:
+        if source["source_key"] == "twse_trading_attention_daily":
+            day_str = snapshot_date.strftime("%Y%m%d")
+            request_params = {"startDate": day_str, "endDate": day_str}
         payload, response_status = _fetch_source_json_payload(
             source["source_key"],
             source["endpoint_url"],
             request_params=request_params,
             request_headers=request_headers,
         )
+        if source["source_key"] == "twse_trading_attention_daily":
+            payload = _twse_trading_attention_rwd_rows(payload)
     if source["adapter_key"] == "cbc_api_json":
         return _normalize_cbc(source, payload), response_status
     if source["config"].get("kind") == "twse_foreign_holdings_table":

@@ -41,13 +41,14 @@ DataFlow is designed to streamline the collection and processing of financial da
 
 ```
 .
-├── dags/                   # Airflow DAG definitions
+├── dags/                   # Airflow DAG definitions (28 files, 33 DAGs)
+│   ├── breaking_news/      # Breaking-news RSS scoring, policy, ledger & alert pipeline
 │   ├── common/             # Common utilities and configurations
-│   ├── credit_cards/       # Credit card data collection
+│   ├── credit_cards/       # Money101 credit card data collection
 │   ├── game/               # Game releases, pre-registration, and guide ingestion
 │   │   └── database/       # Game knowledge schema and read views
 │   ├── lib/                # Core library functions
-│   ├── news_ch/            # Chinese news collection
+│   ├── news_ch/            # Chinese news & save-money collection
 │   │   ├── utils.py        # Pure helpers (URL validation, text/time cleanup)
 │   │   └── news_crawler/   # 一站一檔（anue.py, ettoday.py, ...），__init__.py 統一匯出
 │   ├── ptt/                # PTT (Taiwanese forum) collection
@@ -55,10 +56,14 @@ DataFlow is designed to streamline the collection and processing of financial da
 │   ├── stock/              # Stock data collection and analysis
 │   │   └── error/          # Error handling for stock collection
 │   └── youtube/            # YouTube data collection
+├── docs/                   # Architecture & analysis docs
+│   ├── dag_architecture.md # 全 33 支 DAG 架構圖、排程、目的地與深度解析
+│   └── stock_signal_gap_analysis.md
 ├── plugins/                # Airflow plugins
 │   ├── chromedriver-linux64/ # Chrome driver for Selenium
 │   ├── figurine_notify/    # Figurine notification system
 │   └── stock/              # Stock-related plugins
+├── tests/                  # Offline regression & contract test suite
 ├── Dockerfile              # Docker configuration
 ├── docker-compose.yaml     # Docker Compose configuration
 └── requirements.txt        # Python dependencies
@@ -66,6 +71,7 @@ DataFlow is designed to streamline the collection and processing of financial da
 
 ### Key Directories
 
+- **[docs/dag_architecture.md](./docs/dag_architecture.md)**: 完整 33 支 DAG 系統與分域架構圖、實際台北時間排程、任務拓撲、MySQL/Discord 目的地矩陣，以及爬蟲格式漂移稽核紀錄。
 - **[dags/](./dags/)**: Contains all the Airflow DAG definitions that orchestrate the data collection and processing workflows.
 - **[dags/lib/](./dags/lib/)**: Shared building blocks used across DAGs: `get_sql.py` (`get_sql_from_config` — the one place that reads `sql_config`), `db_upsert.py` (`replace_by_keys` delete-then-insert), `notify.py` (`discord_notifier(label, token_path=None)`), plus logging and calendar helpers. New DAGs should use these instead of re-reading the config files.
 - **[dags/news_ch/](./dags/news_ch/)**: Modules for collecting news from various Chinese news sources.
@@ -223,6 +229,69 @@ FROM new_releases
 GROUP BY game_url 
 HAVING COUNT(*) > 1;
 ```
+
+## Architecture Diagrams
+
+完整分域架構圖與全部 33 支 DAG 逐一深度解析請見 **[docs/dag_architecture.md](./docs/dag_architecture.md)**。
+
+### DataFlow 管線總覽架構
+
+```mermaid
+flowchart LR
+    subgraph SRC["外部資料來源"]
+        S1["TWSE / TPEx / MOPS / Yahoo / 集保"]
+        S2["69 個官方擴展來源 (source_extension)"]
+        S3["15 家中文新聞 + 11 個國際快訊 RSS + PTT + YT"]
+        S4["Google Play / 巴哈 / 4Gamers / QooApp / Money101 / 假日"]
+    end
+
+    subgraph DAGS["Airflow 排程管線 (28 Active + 5 Paused)"]
+        G1["台股核心與週運算 (8 DAGs)"]
+        G2["官方擴展蒐集 (5 DAGs)"]
+        G3["市場訊號 / 週驗證 / 持股通知 (3 DAGs)"]
+        G4["新聞 / 省錢 / 重磅快訊 / 社群 (7 DAGs)"]
+        G5["遊戲 / 信用卡 / 國定假日 (5 DAGs)"]
+    end
+
+    subgraph DB["MySQL 資料庫 (docker_db)"]
+        DB1[("stock")]
+        DB2[("crawler")]
+        DB3[("news_ch")]
+        DB4[("game")]
+        DB5[("holiday")]
+    end
+
+    subgraph NOTIFY["Discord 通知頻道"]
+        N1["股市訊號 / 持股通知"]
+        N2["新聞即時通 / 省錢好康"]
+        N3["遊戲新上架 / 事前登錄 / Money101"]
+        N4["程式執行狀態 (DAG 失敗告警)"]
+    end
+
+    S1 --> G1 --> DB1
+    S2 --> G2 --> DB2
+    G2 -- "TriggerDagRun" --> G3
+    DB1 -.-> G3
+    DB2 --> G3 --> N1
+    G1 --> N1
+
+    S3 --> G4
+    G4 --> DB3
+    G4 --> DB2
+    G4 --> N2
+
+    S4 --> G5
+    G5 --> DB4
+    G5 --> DB2
+    G5 --> DB5
+    G5 --> N3
+
+    DB5 -. "開休市判斷" .-> G1
+    DB5 -. "開休市判斷" .-> G2
+    DAGS -. "on_failure_callback" .-> N4
+```
+
+### Apache Airflow 執行元件架構
 
 ```mermaid
 flowchart TD

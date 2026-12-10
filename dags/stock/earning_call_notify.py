@@ -39,11 +39,18 @@ class StockEarningCallCollectProcess(StockCollectLogic):
         a=self.simulate_request(event={'url':url,'headers':self.headers,
                                        'data':data,
                                        'method':'post'})
-        soup=BeautifulSoup(a['text'],'lxml')
+        raw_text=a.get('text','')
+        soup=BeautifulSoup(raw_text,'lxml')
+        no_data_markers=('查無符合條件資料','查無資料','無符合條件資料')
         try:
             tables=pd.read_html(StringIO(str(soup)),flavor='lxml')
         except ValueError:
-            return pd.DataFrame(columns=['證券代號','證券名稱','資料日期','file_url'])
+            if any(marker in raw_text for marker in no_data_markers):
+                return pd.DataFrame(columns=['證券代號','證券名稱','資料日期','file_url'])
+            raise ValueError(
+                f'[法說會] MOPS 回傳無表格且無查無資料提示（頁面可能改版或被擋）| '
+                f'roc={roc_year}/{roc_month} len={len(raw_text)}'
+            )
 
         expected_columns={'公司代號','公司名稱','召開法人說明會日期','中文檔案','英文檔案'}
         df=None
@@ -56,7 +63,12 @@ class StockEarningCallCollectProcess(StockCollectLogic):
                 break
 
         if df is None:
-            return pd.DataFrame(columns=['證券代號','證券名稱','資料日期','file_url'])
+            if any(marker in raw_text for marker in no_data_markers):
+                return pd.DataFrame(columns=['證券代號','證券名稱','資料日期','file_url'])
+            raise ValueError(
+                f'[法說會] MOPS 表格缺少預期欄位（頁面結構可能變更）| '
+                f'roc={roc_year}/{roc_month} expected={sorted(expected_columns)}'
+            )
 
         df=df.loc[:,['公司代號','公司名稱','召開法人說明會日期','中文檔案','英文檔案']]
         df=df[df['公司代號'].notna()].copy()
@@ -96,6 +108,8 @@ class StockEarningCallCollectProcess(StockCollectLogic):
             print(f'[法說會通知] 已收 {roc_time} 區間')
             
         result=pd.concat(df)
+        if result.empty:
+            raise RuntimeError('[法說會] 連續 3 個月皆未收集到任何法說會資料，拒絕靜默成功')
         result=result[~result.duplicated(subset=['資料日期','證券代號'])]
         result['證券代號']=result['證券代號'].astype('str')
         result=pd.merge(left=result,right=all_code_info.loc[:,['證券代號','市場別']],how='left',on=['證券代號'])

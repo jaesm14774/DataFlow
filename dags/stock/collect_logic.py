@@ -783,11 +783,14 @@ class StockAllCodeDailyDealInfoCollectProcess(StockCollectLogic):
         self.result=tpex
     
     def save(self):
-        if len(self.result)>0:
-            result=pd.concat(self.result).reset_index(drop=True)
-            result=result.replace('--',np.nan)
-            self.delete_count,self.insert_count=self.replace_by_keys(result,self.table_name,self._diff_table_name,
-                ['證券代號','資料日期'],self._select_columns)
+        if not self.result:
+            raise RuntimeError(
+                f'[個股成交-{self._type}] 未收集到任何股票資料（API 可能改版或全部請求失敗），拒絕靜默成功'
+            )
+        result=pd.concat(self.result).reset_index(drop=True)
+        result=result.replace('--',np.nan)
+        self.delete_count,self.insert_count=self.replace_by_keys(result,self.table_name,self._diff_table_name,
+            ['證券代號','資料日期'],self._select_columns)
 
 
 class StockBrokerInOutTPEXTriggerInsertProcess(StockCollectLogic):
@@ -2005,11 +2008,14 @@ class StockMarginTradeCollectProcess(StockCollectLogic):
         self.result=result
     
     def save(self):
-        if len(self.result)>0:
-            self.result=pd.concat(self.result)
-            super().__init__()
-            self.delete_count,self.insert_count=self.replace_by_keys(self.result,self.table_name,self._diff_table_name,
-                ['證券代號','資料日期'],self._select_columns)
+        if not self.result:
+            raise RuntimeError(
+                f'[{self.app_name}] 未收集到任何融資融券資料（來源網頁可能改版或全部請求失敗），拒絕靜默成功'
+            )
+        self.result=pd.concat(self.result)
+        super().__init__()
+        self.delete_count,self.insert_count=self.replace_by_keys(self.result,self.table_name,self._diff_table_name,
+            ['證券代號','資料日期'],self._select_columns)
 
 
 class StockMarginTradeDailyProcess(StockMarginTradeCollectProcess):

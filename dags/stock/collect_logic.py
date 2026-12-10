@@ -18,8 +18,13 @@ from lib.taipei_time import taipei_now
 from lib.db_connection import MySQLConnection as _BaseMySQLConnection
 import boto3
 from io import StringIO
-from stock import institutional, margin_daily
-from stock.parsing import clean_comma as _clean_comma, make_regular_date_format as _make_regular_date_format
+from stock import daily_deal_bulk, institutional, margin_bulk, margin_daily
+from stock.parsing import (
+    clean_comma as _clean_comma,
+    is_common_equity_cfi as _is_common_equity_cfi,
+    make_regular_date_format as _make_regular_date_format,
+    parse_isin_securities as _parse_isin_securities,
+)
 
 import os
 os.environ["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"]="python"
@@ -84,6 +89,12 @@ class StockCollectLogic(MySQLConnection):
         except Exception as e:
             print(f'[{self.app_name}] 讀取列數估計失敗，改用 COUNT(*) | {type(e).__name__}: {e}')
         return pd.read_sql_query(f'select count(1) as N from {table_name}',self.engine)['N'].iloc[0]
+
+    def _ensure_diff_table(self):
+        self.cursor.execute(
+            f'CREATE TABLE IF NOT EXISTS {self._diff_table_name} LIKE 股票模板_diff2'
+        )
+        self.conn.commit()
 
     def end(self):
         try:
@@ -329,6 +340,20 @@ class StockRenwInfoProcess(MySQLConnection):
     #更新新增的代號所需的表格
     def renew_info(self,code):
         self.code=str(code).strip()
+        try:
+            cfi_df=pd.read_sql_query(
+                "select CFICode from 全證券代碼相關資料表 where 證券代號 = %s limit 1",
+                self.engine,
+                params=(self.code,),
+            )
+            if not cfi_df.empty and not _is_common_equity_cfi(cfi_df['CFICode'].iloc[0]):
+                print(
+                    f"[新上市更新] 證券代號={self.code} | 非普通股（CFICode={cfi_df['CFICode'].iloc[0]}），略過公司資訊與地緣券商"
+                )
+                return
+        except Exception as e:
+            print(f'[新上市更新] 證券代號={self.code} | 查詢 CFICode 失敗，繼續後續檢查 | {type(e).__name__}: {e}')
+
         print(f'[新上市更新] 證券代號={self.code} | 寫入公司資訊與地緣券商')
         #更新 公司資訊 
         #公開資訊站
@@ -352,14 +377,18 @@ class StockRenwInfoProcess(MySQLConnection):
         soup=BeautifulSoup(a['text'],'lxml')
 
         company_info={}
-        #預防還沒上市股票
-        try:
-            if soup.find('h3').text.strip() == '此公司代號不存在或公司未申報基本資料！':
-                return
-        except Exception:
-            pass
+        #預防還沒上市股票或非公司標的（如 ETF 回傳「xxxx 之公司不存在！」）
+        h3=soup.find('h3')
+        h3_text=h3.text.strip() if h3 is not None else ''
+        if h3_text == '此公司代號不存在或公司未申報基本資料！' or '公司不存在' in h3_text:
+            print(f'[新上市更新] 證券代號={self.code} | MOPS 無公司基本資料（{h3_text}），略過')
+            return
 
-        temp=soup.find('table').find_next('table')
+        first_table=soup.find('table')
+        temp=first_table.find_next('table') if first_table is not None else None
+        if temp is None:
+            print(f'[新上市更新] 證券代號={self.code} | MOPS 回應無基本資料表，略過')
+            return
 
         unimportant=['特別股發行','公司債發行','取得係屬科技事業暨其產品或技術開發成功且具有市場性之明確意見書']
 
@@ -438,74 +467,45 @@ class StockAllCodeInfoCollectProcess(StockCollectLogic):
     
     
     def collect(self):
-        #全上市證券代碼
+        #全上市證券代碼（股票 + ETF）
         a=requests.get('https://isin.twse.com.tw/isin/C_public.jsp?strMode=2',timeout=self.timeout,
                       headers=self.headers)
-        soup=BeautifulSoup(a.text,'lxml')
-        tb=soup.find('table',class_='h4')
-        temp=tb.find_all('tr')
-        for i,s in enumerate(temp):
-            try:
-                if s.find('b').text == ' 股票  ':
-                    st=i
-                elif s.find('b').text == ' 上市認購(售)權證  ':
-                    ed=i
-                else:
-                    continue
-            except Exception:
-                continue
-        temp=temp[(st+1):ed]
-        temp=[part_row for part_row in temp if len(part_row.find_all('td')) == 7] #排除錯誤的row
-        col_name=[s.text for s in tb.find('tr',{'align':'center'}).find_all('td')]
+        a.raise_for_status()
+        d1=_parse_isin_securities(a.text, included_sections=('股票', 'ETF'))
         
-        d1=pd.DataFrame([[each_value.text for each_value in part_row.find_all('td')] for part_row in temp],
-                        columns=col_name)
-        
-        temp=[v.split('\u3000') for v in d1['有價證券代號及名稱 ']]
-        d1=d1.drop(['有價證券代號及名稱 '],axis=1)
-        d1['有價證券代號']=[v[0] for v in temp]
-        d1['有價證券名稱']=[v[1] for v in temp]
-        d1=d1.loc[:,['有價證券代號','有價證券名稱','國際證券辨識號碼(ISIN Code)','上市日','市場別','產業別','CFICode','備註']]
-        
-        #全上櫃證券代碼
+        #全上櫃證券代碼（股票 + ETF）
         b=requests.get('https://isin.twse.com.tw/isin/C_public.jsp?strMode=4',timeout=self.timeout,
                         headers=self.headers)
-        soup=BeautifulSoup(b.text,'lxml')
-        tb=soup.find('table',class_='h4')
-        temp=tb.find_all('tr')
-        for i,s in enumerate(temp):
-            try:
-                if s.find('b').text == ' 股票  ':
-                    st=i
-                elif s.find('b').text == ' 特別股  ':
-                    ed=i
-                else:
-                    continue
-            except Exception:
-                continue
-        temp=tb.find_all('tr')[(st+1):ed]
-        temp=[part_row for part_row in temp if len(part_row.find_all('td')) == 7] #排除錯誤的row
-        col_name=[s.text for s in tb.find('tr',{'align':'center'}).find_all('td')]
-        
-        d2=pd.DataFrame([[each_value.text for each_value in part_row.find_all('td')] for part_row in temp],
-                        columns=col_name)
-        
-        temp=[v.split('\u3000') for v in d2['有價證券代號及名稱 ']]
-        d2=d2.drop(['有價證券代號及名稱 '],axis=1)
-        d2['有價證券代號']=[v[0] for v in temp]
-        d2['有價證券名稱']=[v[1] for v in temp]
-        d2=d2.loc[:,['有價證券代號','有價證券名稱','國際證券辨識號碼(ISIN Code)','上市日','市場別','產業別','CFICode','備註']]
+        b.raise_for_status()
+        d2=_parse_isin_securities(b.text, included_sections=('股票', 'ETF'))
+
         #合併上市上櫃
         D=pd.concat([d1,d2],ignore_index=True).sort_values(['有價證券代號'])
-        D=D[~D.duplicated()]
-        D.有價證券代號=D.有價證券代號.map(self.clean_comma)
+        D=D[~D.duplicated(subset=['有價證券代號'])].reset_index(drop=True)
+        D['有價證券代號']=D['有價證券代號'].map(self.clean_comma)
         D=D.rename(columns=self.union_column_name_dict)
         
         old=pd.read_sql_query(f'select * from {self.table_name}',self.engine)
-        self.new_code=[s for s in D.證券代號 if s not in old.證券代號.tolist()]
-        self.delete_code=[s for s in old.證券代號 if s not in D.證券代號.tolist()]
+        old_codes=set(old.證券代號.astype(str).str.strip().tolist())
+        new_mask=~D['證券代號'].isin(old_codes)
+        new_rows=D.loc[new_mask, ['證券代號', 'CFICode']]
+        # 僅新增普通股 (ES*) 送交 renew_info（查詢公司資訊與地緣券商），ETF (CE*) 不進公司資訊表
+        self.new_code=[
+            code for code, cfi in zip(new_rows['證券代號'], new_rows['CFICode'])
+            if _is_common_equity_cfi(cfi)
+        ]
+        self.new_etf_code=[
+            code for code, cfi in zip(new_rows['證券代號'], new_rows['CFICode'])
+            if not _is_common_equity_cfi(cfi)
+        ]
+        current_codes=set(D['證券代號'].tolist())
+        self.delete_code=[s for s in old.證券代號 if str(s).strip() not in current_codes]
 
-        print(f'[全證券代碼] 新增 {len(self.new_code)} 支: {self.new_code}')
+        equity_cnt=int(D['CFICode'].map(_is_common_equity_cfi).sum())
+        etf_cnt=len(D)-equity_cnt
+        print(f'[全證券代碼] 總計 {len(D)} 支（普通股={equity_cnt}、ETF={etf_cnt}）')
+        print(f'[全證券代碼] 新增普通股 {len(self.new_code)} 支: {self.new_code}')
+        print(f'[全證券代碼] 新增 ETF {len(self.new_etf_code)} 支（略過公司資訊/地緣券商更新）: {self.new_etf_code[:20]}')
         print(f'[全證券代碼] 下市/移除 {len(self.delete_code)} 支: {self.delete_code}')
         
         self.result=D
@@ -538,7 +538,12 @@ class StockThreeMainInvestorCollectProcess(StockCollectLogic):
     收集三大法人買賣超
     """
     table_name='三大法人買賣'
+    _diff_table_name='三大法人買賣_diff'
     app_name='stock_three_main_investor'
+
+    def __init__(self):
+        super().__init__()
+        self._ensure_diff_table()
     
     #三大法人買賣超
     def convert_three_mainforce_data_into_sql_format(self,df,unique_pair):
@@ -650,8 +655,10 @@ class StockAllCodeDailyDealInfoCollectProcess(StockCollectLogic):
         )
         self.http_session = requests.Session()
         self.http_session.headers.update(self.headers)
-        if self._type == 'tpex':
-            self._diff_table_name='股票模板_diff2'
+        self._diff_table_name = (
+            '個股成交資訊_diff_tpex' if self._type == 'tpex' else '個股成交資訊_diff_twse'
+        )
+        self._ensure_diff_table()
     
     def collect(self):
         #truncate delete temp table
@@ -663,124 +670,63 @@ class StockAllCodeDailyDealInfoCollectProcess(StockCollectLogic):
         elif self._type == 'tpex':
             self.collect_tpex()
     
-    def twse_crawler(self, time_format, code):
-        url=f'https://www.twse.com.tw/exchangeReport/STOCK_DAY?response=json&date={time_format}&stockNo={code}'
-        a=self.http_session.get(url,timeout=30)
-        a=a.json()
+    def _fetch_json_with_retry(self, method, url, *, params=None, data=None, label=''):
+        last_error=None
+        for attempt in range(1, 4):
+            try:
+                if method == 'get':
+                    resp=self.http_session.get(url, params=params, timeout=60)
+                else:
+                    resp=self.http_session.post(url, data=data, timeout=60)
+                resp.raise_for_status()
+                return resp.json()
+            except Exception as e:
+                last_error=e
+                print(f'[{label}] 官方批次來源失敗 | 第{attempt}次 | {type(e).__name__}: {e}')
+                time.sleep(attempt * 3)
+        raise daily_deal_bulk.DailyDealSourceError(f'{label} 官方批次來源連續失敗: {url}') from last_error
 
-        #column name
-        d1=pd.DataFrame(columns=a['fields'],data=a['data'])
-        d1['證券代號']=str(code)
-        d1=d1.rename(columns=self.union_column_name_dict)
-        
-        d1=d1.loc[:,['證券代號','資料日期','開盤價','最高價','最低價','收盤價','成交股數']]
-        d1.columns=['證券代號','資料日期','開盤','最高','最低','收盤','成交量']
-        d1['成交量']=d1['成交量'].apply(self.clean_comma,output_not_string=True)
-        d1['成交量']=d1['成交量']/1000
-        d1=d1[~d1.duplicated(subset=['證券代號','資料日期'])]
-        d1=d1.loc[:,['證券代號','資料日期','開盤','最高','最低','收盤','成交量']]
-        d1['資料日期']=d1['資料日期'].map(self.make_regular_date_format)
-        for col in self.numeric_col:
-            d1[col]=d1[col].apply(self.clean_comma,output_not_string=True) 
-        return d1
-        
+    def fetch_twse_payload(self):
+        time_format=self.really_date.strftime('%Y%m%d')
+        print(f'[個股成交-上市批次] 請求日={time_format} | {daily_deal_bulk.TWSE_MI_INDEX_URL}')
+        return self._fetch_json_with_retry(
+            'get',
+            daily_deal_bulk.TWSE_MI_INDEX_URL,
+            params={'response': 'json', 'date': time_format, 'type': 'ALLBUT0999'},
+            label='個股成交-上市批次',
+        )
+
+    def fetch_tpex_payload(self):
+        time_format=self.really_date.strftime('%Y/%m/%d')
+        print(f'[個股成交-上櫃批次] 請求日={time_format} | {daily_deal_bulk.TPEX_DAILY_QUOTES_URL}')
+        return self._fetch_json_with_retry(
+            'post',
+            daily_deal_bulk.TPEX_DAILY_QUOTES_URL,
+            data={'date': time_format, 'response': 'json'},
+            label='個股成交-上櫃批次',
+        )
+
     def collect_twse(self):
         """
-        證交所個股成交資訊
+        證交所個股成交資訊（改用免費官方批次 MI_INDEX，一次涵蓋上市普通股與全部上市 ETF）
         """
-        twse_code=self.all_code_info[self.all_code_info.市場別 == '上市'].證券代號.tolist()
-        time_format=self.really_date.strftime('%Y%m%d')
-        
-        ER=[]
-        twse=[]
+        twse_code=self.all_code_info[self.all_code_info.市場別 == '上市'].證券代號.astype(str).str.strip().tolist()
+        payload=self.fetch_twse_payload()
+        frame=daily_deal_bulk.twse_daily_deal_frame(payload, self.really_date, valid_codes=twse_code)
+        etf_cnt=int(frame['證券代號'].str.startswith('00').sum())
+        print(f'[個股成交-上市批次] 完成 | 日期={self.really_date} | 筆數={len(frame)}/{len(twse_code)}（含 ETF={etf_cnt}）')
+        self.result=[frame]
 
-        #為了讓while能運作
-        for code in twse_code:
-            try:
-                d1=self.twse_crawler(time_format=time_format,code=code)
-                twse.append(d1)
-                time.sleep(random.randint(32,42)/10)
-            except Exception as e:
-                time.sleep(random.randint(32,42)/10)
-                print(f'[個股成交-上市] 證券代號={code} | 首輪失敗 | {type(e).__name__}: {e}')
-                ER.append(code)
-        
-        E=len(ER)
-        accurate_code=[]
-        N=0
-        er={}
-        
-        for code in ER:
-            er[code]=1
-            
-        while E != 0:
-            try:
-                for code in ER:
-                    d1=self.twse_crawler(time_format=time_format,code=code)
-                    twse.append(d1)
-                    accurate_code.append(code)
-                    time.sleep(random.randint(32,42)/10)
-                E=0
-            except Exception as e:
-                print(f'[個股成交-上市] 重試批次例外 | 目前代號={code} | {type(e).__name__}: {e}')
-                time.sleep(random.randint(32,42)/10)
-                N+=1
-                er[code]=er[code]+1
-                print(f'[個股成交-上市] 重試計次 | 輪次={N} | 各代號重試次數={er}')
-                if er[code]>2:
-                    if code in ER:
-                        ER.remove(code)
-                    er.pop(code,None)
-                if N>20:
-                    break
-                ER=list(set(ER)-set(accurate_code))
-                E=len(ER)
-        
-        self.result=twse
-
-    def tpex_crawler(self, time_format, code):
-        col_name=['資料日期','成交量','成交金額','開盤','最高','最低','收盤','漲跌','成交筆數']
-        
-        url='https://www.tpex.org.tw/www/zh-tw/afterTrading/tradingStock'
-        response=self.http_session.post(url, timeout=20, data={
-                        'code': code,
-                        'date': time_format,
-                        'response': 'json'
-                    }).json()
-        
-        data=response['tables'][0]['data']
-        d2=pd.DataFrame(data, columns=col_name)
-        d2['資料日期']=[re.sub(string=s,pattern='＊',repl='') for s in d2['資料日期']]
-        
-        for col in self.numeric_col:
-            d2[col]=d2[col].apply(self.clean_comma, output_not_string=True)
-
-        d2['證券代號']=str(code).strip()
-        d2=d2.loc[:,['證券代號', '資料日期', '開盤', '最高', '最低', '收盤','成交量']]
-        d2['資料日期']=d2['資料日期'].map(self.make_regular_date_format)
-        d2=d2.sort_values(['資料日期'],ascending=False)
-        return d2
-    
     def collect_tpex(self):
         """
-        櫃買中心個股成交資訊
+        櫃買中心個股成交資訊（改用免費官方批次 dailyQuotes，一次涵蓋上櫃普通股與全部上櫃 ETF）
         """
-        tpex_code=self.all_code_info[self.all_code_info.市場別 == '上櫃'].證券代號.tolist()
-        time_format=self.really_date.strftime('%Y/%m/%d')
-        
-        #更新櫃買中心
-        tpex=[]
-
-        for code in tpex_code:
-            try:
-                d2=self.tpex_crawler(time_format, code)
-                tpex.append(d2) #採取delete insert，先暫存insert資料
-            except Exception as e:
-                print(f'[個股成交-上櫃] 證券代號={code} | 失敗 | {type(e).__name__}: {e}')
-                time.sleep(3)
-            time.sleep(1.5)
-        
-        self.result=tpex
+        tpex_code=self.all_code_info[self.all_code_info.市場別 == '上櫃'].證券代號.astype(str).str.strip().tolist()
+        payload=self.fetch_tpex_payload()
+        frame=daily_deal_bulk.tpex_daily_deal_frame(payload, self.really_date, valid_codes=tpex_code)
+        etf_cnt=int(frame['證券代號'].str.startswith('00').sum())
+        print(f'[個股成交-上櫃批次] 完成 | 日期={self.really_date} | 筆數={len(frame)}/{len(tpex_code)}（含 ETF={etf_cnt}）')
+        self.result=[frame]
     
     def save(self):
         if not self.result:
@@ -820,11 +766,12 @@ class StockAllCodeStandardMetricCollectProcess(StockCollectLogic):
     上市上櫃公司當日股價換算本益比、殖利率、淨值比表格(個股基本指標)
     """
     table_name='個股基本指標'
-    _diff_table_name='股票模板_diff2'
+    _diff_table_name='個股基本指標_diff'
     app_name='stock_standard_metric'
     
     def __init__(self):
         super().__init__()
+        self._ensure_diff_table()
         self.really_date=pd.read_sql_query(self.really_date_sql,self.engine).iloc[0,0]
             
     def collect(self):
@@ -880,11 +827,12 @@ class StockDayTradeCollectProcess(StockCollectLogic):
     上市上櫃當沖標的(最晚更新，都要晚上8點後才更新)
     """
     table_name='當沖資訊'
-    _diff_table_name='股票模板_diff2'
+    _diff_table_name='當沖資訊_diff'
     app_name='stock_day_trade'
     
     def __init__(self):
         super().__init__()
+        self._ensure_diff_table()
         self.really_date=pd.read_sql_query(self.really_date_sql,self.engine).iloc[0,0]
             
     def collect(self):
@@ -1073,8 +1021,12 @@ class StockBrokerInOutTWSECollectProcess(StockCollectLogic):
         self.today=self.really_date.strftime('%Y-%m-%d')
         self.headers['Referer']=self.domain_url
         
-        all_code_info=pd.read_sql_query('select * from 全證券代碼相關資料表',self.engine)
-        twse_code=all_code_info[all_code_info.市場別 == '上市'].證券代號.tolist()
+        # 券商分點僅抓上市普通股 (CFICode LIKE 'ES%')，明確排除 ETF（造市商套利盤無主力意義且會拖垮 5 小時時限）
+        all_code_info=pd.read_sql_query(
+            "select 證券代號 from 全證券代碼相關資料表 where 市場別 = '上市' and CFICode like 'ES%%'",
+            self.engine,
+        )
+        twse_code=all_code_info.證券代號.astype(str).str.strip().tolist()
         temp=pd.read_sql_query(f"select 證券代號 from 券商進出總表 where 資料日期 = '{self.today}'",self.engine)
         self.twse_code=[code for code in twse_code if code not in temp.證券代號.unique()]
         self.already_collected=len(twse_code)-len(self.twse_code)  # 本次之前（含第一輪）已經寫入的檔數
@@ -1085,7 +1037,7 @@ class StockBrokerInOutTWSECollectProcess(StockCollectLogic):
             print(f'[券商進出-證交所] 已依當日成交量排序（有量的 {len(volume)} 檔），成交量大的先收')
         except Exception as e:
             print(f'[券商進出-證交所] 成交量排序失敗，維持原順序 | {type(e).__name__}: {e}')
-        print(f'[券商進出-證交所] 待抓上市代號數={len(self.twse_code)}（已排除當日已有資料）')
+        print(f'[券商進出-證交所] 待抓上市普通股代號數={len(self.twse_code)}（已排除 ETF 與當日已有資料）')
         
         broker=pd.read_sql_query('select * from 全券商分行地址',self.engine)
         broker_dict={}
@@ -1885,13 +1837,14 @@ class StockMajorHolderCollectProcess(StockCollectLogic):
             
 class StockMarginTradeCollectProcess(StockCollectLogic):
     """
-    融資券收集
+    融資券收集（改用免費官方批次 TWSE MI_MARGN + TPEx margin/balance，涵蓋普通股與全部 ETF）
     """
     table_name='融資融券'
     # 專屬暫存表: 股票模板_diff2 同時被其他收集程式 TRUNCATE 與寫入，每日執行後
     # 與它們共用會互相清掉對方的暫存資料。
     _diff_table_name='融資融券_diff'
     app_name='stock_margin_trade'
+    WEEKLY_LOOKBACK_SESSIONS=5
 
     def __init__(self):
         super().__init__()
@@ -1900,119 +1853,103 @@ class StockMarginTradeCollectProcess(StockCollectLogic):
         )
         self.conn.commit()
         all_code_info=pd.read_sql_query(
-            'select 證券代號 from 全證券代碼相關資料表', self.engine
+            'select 證券代號, 市場別 from 全證券代碼相關資料表', self.engine
         )
-        self.all_code=all_code_info.證券代號.tolist()
+        all_code_info['證券代號']=all_code_info['證券代號'].astype(str).str.strip()
+        all_code_info['市場別']=all_code_info['市場別'].astype(str).str.strip()
+        self.all_code=all_code_info['證券代號'].tolist()
+        self.twse_codes=set(all_code_info.loc[all_code_info['市場別'] == '上市', '證券代號'])
+        self.tpex_codes=set(all_code_info.loc[all_code_info['市場別'] == '上櫃', '證券代號'])
         self.http_session = requests.Session()
         self.http_session.headers.update(self.headers)
 
-    def get_margin_data(self,code):
-        """
-        融資融券收集主程式
-        https://concords.moneydj.com/
-        """
-        url=f'https://concords.moneydj.com/z/zc/zcn/zcn_{code}.djhtm'
+    def _fetch_json_with_retry(self, method, url, *, params=None, data=None, label=''):
+        last_error=None
+        for attempt in range(1, 4):
+            try:
+                if method == 'get':
+                    resp=self.http_session.get(url, params=params, timeout=60)
+                else:
+                    resp=self.http_session.post(url, data=data, timeout=60)
+                resp.raise_for_status()
+                return resp.json()
+            except Exception as e:
+                last_error=e
+                print(f'[{label}] 官方批次來源失敗 | 第{attempt}次 | {type(e).__name__}: {e}')
+                time.sleep(attempt * 3)
+        raise margin_bulk.MarginSourceError(f'{label} 官方批次來源連續失敗: {url}') from last_error
 
-        a=self.http_session.get(url,timeout=self.timeout)
+    def fetch_twse_margin_payload(self, day):
+        date_str=pd.Timestamp(day).strftime('%Y%m%d')
+        return self._fetch_json_with_retry(
+            'get',
+            margin_bulk.TWSE_MI_MARGN_URL,
+            params={'response': 'json', 'date': date_str, 'selectType': 'ALL'},
+            label='融資融券-上市批次',
+        )
 
-        soup=BeautifulSoup(a.text,'lxml')
+    def fetch_tpex_margin_payload(self, day):
+        date_str=pd.Timestamp(day).strftime('%Y/%m/%d')
+        return self._fetch_json_with_retry(
+            'post',
+            margin_bulk.TPEX_MARGIN_BALANCE_URL,
+            data={'date': date_str, 'response': 'json'},
+            label='融資融券-上櫃批次',
+        )
 
-        col_name=[s.text.strip() for s in soup.find('tr',{'id':'oScrollMenu','align':'center'}).find_all('td')]
+    def collect_for_date(self, day):
+        target_day=pd.Timestamp(day).date()
+        d1=margin_bulk.twse_margin_frame(
+            self.fetch_twse_margin_payload(target_day),
+            target_day,
+            valid_codes=self.twse_codes,
+        )
+        d2=margin_bulk.tpex_margin_frame(
+            self.fetch_tpex_margin_payload(target_day),
+            target_day,
+            valid_codes=self.tpex_codes,
+        )
+        combined=pd.concat([d1, d2], ignore_index=True)
+        combined=combined.drop_duplicates(subset=['證券代號', '資料日期']).reset_index(drop=True)
+        etf_cnt=int(combined['證券代號'].str.startswith('00').sum())
+        print(
+            f'[{self.app_name}] 官方批次完成 | 日期={target_day} | '
+            f'上市={len(d1)} 上櫃={len(d2)} 合計={len(combined)}（含 ETF={etf_cnt}）'
+        )
+        return combined
 
-        row=[s for s in soup.find('tr',{'id':'oScrollMenu','align':'center'}).find_all_next('tr') if s.get('id') != 'oScrollFoot']
-        row=[[g.text.strip() for g in s.find_all('td')] for s in row]
-
-        df=pd.DataFrame(row,columns=col_name)
-        df=df[df.日期 != '']
-        df['證券代號']=code
-        df.columns=[
-            '資料日期',
-            '融資買進',
-            '融資賣出',
-            '現償',
-            '融資剩餘額',
-            '當日融資變化',
-            '限額',
-            '融資使用率',
-            '融券賣出',
-            '融券買進',
-            '券償',
-            '融券剩餘額',
-            '當日融券變化',
-            '券資比',
-            '相抵','證券代號'
-        ]
-        df=df.loc[:,['資料日期', '證券代號', '當日融資變化', '當日融券變化', '融資剩餘額',
-                     '融券剩餘額', '券資比', '融資買進','融資賣出', '融資使用率', '融券賣出', '融券買進']]
-        df['資料日期']=df['資料日期'].map(self.make_regular_date_format)
-
-        for ss in ['當日融資變化', '當日融券變化','融資買進','融資剩餘額','融券剩餘額','融資賣出', '融券賣出', '融券買進']:
-            df[ss]=[re.sub(string=str(s),pattern=',',repl='') for s in df[ss]]
-
-        df['券資比']=[float(s.strip('%')) for s in df['券資比']]
-        df['融資使用率']=[float(s.strip('%')) for s in df['融資使用率']]
-        df=df.sort_values(['資料日期'])
-        
-        return df
+    def _recent_trading_dates(self):
+        cutoff=self.now_time.strftime('%Y-%m-%d')
+        sessions=pd.read_sql_query(
+            f"""
+            select distinct 資料日期
+            from {self.db_name}.三大法人買賣
+            where 資料日期 <= '{cutoff}'
+            order by 資料日期 desc
+            limit {self.WEEKLY_LOOKBACK_SESSIONS}
+            """,
+            self.engine,
+        )['資料日期']
+        return sorted(pd.to_datetime(sessions).dt.date.tolist())
 
     def collect(self):
-        error=[]
-        result=[]
-        for i in range(len(self.all_code)):
-            code=self.all_code[i]
-            try:
-                df=self.get_margin_data(code)
-                result.append(df)
-                
-                print(f'[融資融券] 證券代號={code} | 首輪完成')
-                time.sleep(random.randint(1,3))
-            except Exception as e:
-                error.append(code)
-                print(f'[融資融券] 首輪失敗 | 證券代號={code} | {type(e).__name__}: {e}')
-
-        error_length=len(error)
-        accurate_code=[]
-        N=0
-
-        error_counter_dict={}
-        for code in error:
-            error_counter_dict[code]=1        
-
-        while error_length != 0:
-            try:
-                for code in error:
-                    df=self.get_margin_data(code)
-                    result.append(df)
-                    print(f'[融資融券] 證券代號={code} | 重試成功')
-                    accurate_code.append(code)
-                
-                error_length=0
-            except Exception as e:
-                print(f'[融資融券] 重試失敗 | 證券代號={code} | 第{N}輪 | {type(e).__name__}: {e}')
-                N+=1
-                error_counter_dict[code]+=+1
-                
-                if error_counter_dict[code]>3:
-                    if code in error:
-                        error.remove(code)
-                    error_counter_dict.pop(code,None)
-                
-                if N>150:
-                    break
-                    
-                error=list(set(error)-set(accurate_code))
-                error_length=len(error)
-                
-                time.sleep(0.5)   
-        
-        self.result=result
+        """週六回補最近 5 個交易日的全市場上市櫃普通股＋ETF 融資融券。"""
+        dates=self._recent_trading_dates()
+        if not dates:
+            raise margin_bulk.MarginSourceError('[融資融券] 找不到可供回補的近期交易日')
+        frames=[]
+        for idx, day in enumerate(dates):
+            if idx > 0:
+                time.sleep(1.5)
+            frames.append(self.collect_for_date(day))
+        self.result=frames
     
     def save(self):
         if not self.result:
             raise RuntimeError(
                 f'[{self.app_name}] 未收集到任何融資融券資料（來源網頁可能改版或全部請求失敗），拒絕靜默成功'
             )
-        self.result=pd.concat(self.result)
+        self.result=pd.concat(self.result, ignore_index=True)
         super().__init__()
         self.delete_count,self.insert_count=self.replace_by_keys(self.result,self.table_name,self._diff_table_name,
             ['證券代號','資料日期'],self._select_columns)
@@ -2020,12 +1957,11 @@ class StockMarginTradeCollectProcess(StockCollectLogic):
 
 class StockMarginTradeDailyProcess(StockMarginTradeCollectProcess):
     """
-    每日融資融券收集（交易日晚間）。
+    每日融資融券收集（交易日晚間，免費官方批次 TWSE MI_MARGN + TPEx margin/balance）。
 
-    與週六完整收集共用同一份爬蟲與刪除再寫入邏輯（以 證券代號+資料日期 為鍵，可重複執行），差別在：
-    - 只抓最近 45 天內實際有融資融券資料的證券，省去約 1/7 沒有資料的頁面與其重試；
-    - 儲存之後驗證「目標交易日」是否真的被收到：目標日的證券數要達到近期每日常態的 90%，
-      否則先保存已收到的資料，再讓任務失敗，交給重試補齊。
+    與週六完整收集共用同一份官方批次解析與刪除再寫入邏輯（以 證券代號+資料日期 為鍵，可重複執行），差別在：
+    - 僅抓目標交易日（單日 2 次批次請求即可收齊全部普通股與 ETF）；
+    - 儲存之後驗證「目標交易日」是否達到近期每日常態的 90%，否則先保存已收到的資料再讓任務失敗重試。
     """
     app_name='stock_margin_trade_daily'
     # 週六完整收集與每日收集各用自己的暫存表，兩者即使時間重疊也不會互相清掉對方的鍵
@@ -2048,17 +1984,23 @@ class StockMarginTradeDailyProcess(StockMarginTradeCollectProcess):
             pd.Series(recent['n'].values,index=pd.to_datetime(recent['資料日期'])),
             self.target_date,
         )
-        eligible=pd.read_sql_query(
-            f"select distinct 證券代號 from 融資融券 where 資料日期 >= '{start}'",
-            self.engine,
-        )['證券代號'].astype(str).tolist()
-        if eligible:
-            eligible=set(eligible)
-            self.all_code=[code for code in self.all_code if str(code) in eligible]
 
-    def source_latest_date(self,code=margin_daily.PROBE_CODE):
-        """探測頁面（一次請求）最新一列的日期，用來判斷來源是否已公布目標交易日。"""
-        return self.get_margin_data(code)['資料日期'].max()
+    def is_source_ready(self):
+        """探測 TWSE 與 TPEx 官方批次端點是否皆已公布目標交易日資料。"""
+        twse_ready=margin_bulk.is_twse_margin_published(
+            self.fetch_twse_margin_payload(self.target_date), self.target_date
+        )
+        tpex_ready=margin_bulk.is_tpex_margin_published(
+            self.fetch_tpex_margin_payload(self.target_date), self.target_date
+        )
+        print(
+            f'[{self.app_name}] 官方來源探測 | 目標交易日={self.target_date} | '
+            f'TWSE={twse_ready} | TPEx={tpex_ready}'
+        )
+        return bool(twse_ready and tpex_ready)
+
+    def collect(self):
+        self.result=[self.collect_for_date(self.target_date)]
 
     def save(self):
         super().save()
@@ -2085,11 +2027,12 @@ class StockMonthRevenueCollectProcess(StockCollectLogic):
     月營收資訊收集
     """
     table_name='月營收資訊'
-    _diff_table_name='股票模板_diff'
+    _diff_table_name='月營收資訊_diff'
     app_name='stock_month_revenue'
 
     def __init__(self):
         super().__init__()
+        self._ensure_diff_table()
         all_code_info=pd.read_sql_query('select * from 全證券代碼相關資料表',self.engine)
         self.all_code=all_code_info.證券代號.tolist()
 

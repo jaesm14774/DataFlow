@@ -183,15 +183,14 @@ def margin_daily_is_trading_day(logical_date=None):
     print(f'[融資融券每日] 目標交易日={target} | 休市={closed}')
     return not closed
 
-#來源是否已公布目標交易日（探測一檔流動股的頁面，一次請求；未公布就晚點再探測，不空跑整輪爬蟲）
+#來源是否已公布目標交易日（探測 TWSE 與 TPEx 官方批次端點；未公布就晚點再探測）
 def margin_daily_source_ready(logical_date=None):
     target=margin_daily_target_date(logical_date)
     main_etl=None
     try:
         main_etl=StockMarginTradeDailyProcess(target)
-        latest=main_etl.source_latest_date()
-        ready=margin_daily.source_has_target(latest,target)
-        print(f'[融資融券每日] 探測 | 目標交易日={target} | 來源最新={latest} | 已公布={ready}')
+        ready=main_etl.is_source_ready()
+        print(f'[融資融券每日] 探測 | 目標交易日={target} | 已公布={ready}')
         return ready
     except Exception as exc:
         print(f'[融資融券每日] 探測失敗，稍後重試 | {type(exc).__name__}: {exc}')

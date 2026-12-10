@@ -1635,7 +1635,7 @@ def _load_daily_candidates(
         """
         SELECT TRIM(證券代號), TRIM(證券名稱), TRIM(市場別), TRIM(產業別)
         FROM 全證券代碼相關資料表
-        WHERE 證券代號 IS NOT NULL AND 市場別 IN ('上市', '上櫃')
+        WHERE 證券代號 IS NOT NULL AND 市場別 IN ('上市', '上櫃') AND CFICode LIKE 'ES%'
         """
     )
     master_rows = stock_cursor.fetchall()

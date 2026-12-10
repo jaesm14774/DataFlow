@@ -6,6 +6,7 @@ from stock.config.config import *
 from itertools import chain
 from lib.db_connection import MySQLConnection as _BaseMySQLConnection
 from lib.taipei_time import taipei_now
+from stock.parsing import is_common_equity_cfi as _is_common_equity_cfi
 
 
 class MySQLConnection(_BaseMySQLConnection):
@@ -771,9 +772,17 @@ class StockMajorHolderRecommendationListProcess(StockCalculateLogic):
     
     def load(self):
         super().load()
+        common_codes=set(
+            self.all_code_info.loc[
+                self.all_code_info['CFICode'].map(_is_common_equity_cfi), '證券代號'
+            ]
+        )
         major_df=pd.read_sql_query('select * from 大戶比例 where 資料日期 in %s' % str(tuple(self.lastest_date)),
                                    self.engine)
         major_df['資料日期']=major_df['資料日期'].astype('str')
+        major_df['證券代號']=major_df['證券代號'].astype('str').str.strip()
+        if common_codes:
+            major_df=major_df[major_df['證券代號'].isin(common_codes)]
         self.major_df=major_df.sort_values(['證券代號','資料日期'])
         
     def calculate_recommend_major(self,df):
@@ -835,8 +844,16 @@ class StockMarginTradeRecommendationListProcess(StockCalculateLogic):
     
     def load(self):
         super().load()
+        common_codes=set(
+            self.all_code_info.loc[
+                self.all_code_info['CFICode'].map(_is_common_equity_cfi), '證券代號'
+            ]
+        )
         margin_trade_df=pd.read_sql_query('select * from 融資融券 order by 證券代號,資料日期 desc',self.engine)
         margin_trade_df['資料日期']=margin_trade_df['資料日期'].astype('str')
+        margin_trade_df['證券代號']=margin_trade_df['證券代號'].astype('str').str.strip()
+        if common_codes:
+            margin_trade_df=margin_trade_df[margin_trade_df['證券代號'].isin(common_codes)]
         self.margin_trade_df=margin_trade_df
         
     def calculate_recommend_margin(self,df):

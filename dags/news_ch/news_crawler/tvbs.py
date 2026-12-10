@@ -195,7 +195,13 @@ class TVBS(NewsLogic):
 
         try:
             keywords=json_data.get('keywords') or []
-            keyword=';'.join(str(item) for item in keywords) if isinstance(keywords,list) else str(keywords)
+            keyword=';'.join(str(item).strip() for item in keywords if str(item).strip()) if isinstance(keywords,list) else str(keywords).strip()
+            if not keyword:
+                tag_metas=[
+                    str(tag.get('content') or '').strip()
+                    for tag in soup.find_all('meta',{'property':'article:tag'})
+                ]
+                keyword=';'.join(dict.fromkeys(t for t in tag_metas if t))
         except Exception:
             print(f'[中文新聞] 缺少 keyword | url={article_url}')
             keyword=''

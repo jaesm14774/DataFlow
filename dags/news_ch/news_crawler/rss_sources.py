@@ -17,6 +17,7 @@ from news_ch.news_crawler.page_utils import (
 
 class RSSNews(NewsLogic):
     _feed_url = ''
+    _feed_host = ''
     _host = ''
     _article_path = ''
 
@@ -24,9 +25,11 @@ class RSSNews(NewsLogic):
         return path.rstrip('/').split('/')[-1]
 
     def get_article_url_from(self):
-        feed_path = re.compile(re.escape(urlsplit(self._feed_url).path))
+        feed_parts = urlsplit(self._feed_url)
+        feed_path = re.compile(re.escape(feed_parts.path))
+        feed_hosts = {self._feed_host or feed_parts.hostname or self._host}
         response = safe_publisher_get(
-            self._feed_url, allowed_hosts={self._host}, article_path=feed_path,
+            self._feed_url, allowed_hosts=feed_hosts, article_path=feed_path,
             headers=self._headers, timeout=self._timeout,
         )
         root = ET.fromstring(response.content)
@@ -97,7 +100,8 @@ class PanSci(RSSNews):
 
 class Reporter(RSSNews):
     _source = '報導者'
-    _feed_url = 'https://www.twreporter.org/a/rss2.xml'
+    _feed_url = 'https://public.twreporter.org/rss/twreporter-rss.xml'
+    _feed_host = 'public.twreporter.org'
     _host = 'www.twreporter.org'
     _article_path = r'/a/[a-z0-9-]+/?'
 

@@ -83,6 +83,7 @@ with DAG(
         on_failure_callback=notify.task_custom_failure_function
     )
     
+    stock_is_weekend_ornot_process >> Label('非星期六') >> stock_done
     stock_is_weekend_ornot_process >> Label('是星期六') >> [stock_major_holder_collect_process,
                                                             stock_margin_trade_collect_process,
                                                             stock_month_revenue_collect_process] >> stock_earning_call_collect_process

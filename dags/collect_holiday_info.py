@@ -16,7 +16,7 @@ MARKET_ONLY_CLOSURES=[
 ]
 
 #Discord notify
-notify=discord_notifier('程式bug權杖')
+notify=discord_notifier('程式執行狀態')
 
 default_args = {
         'owner': 'jaesm14774',    

@@ -53,7 +53,12 @@ def collect_news(conn=None,cursor=None,engine=None,log_record=None):
         #得到所有文章的資訊
         D_temp=[]
         for i in range(1,len(task_dict)+1):
-            D_temp.append(task_dict[i].get_article_url_from())
+            frame = task_dict[i].get_article_url_from()
+            if frame is None or frame.empty:
+                raise ValueError(
+                    f'[優惠情報] 來源回傳空資料，拒絕靜默略過 | source={task_dict[i]._source}'
+                )
+            D_temp.append(frame)
         
         D_temp=pd.concat(D_temp)
         #刪除重複的網址
@@ -112,40 +117,46 @@ def delete_and_insert(conn=None,cursor=None,engine=None,log_record=None):
         raise e        
     finally:
         log_record.insert_to_log_record()
+        conn.close()
+        engine.dispose()
 
 def notification(conn=None,cursor=None,engine=None):
     conn,cursor,engine=_ensure_runtime()
-    _key_columns=['article_id','source']
-    notification_table_name = 'notification_record'
-    
-    #read all data not scan before
-    select_sql_query=f"""
-    select * 
-    from {table_name} tb
-    where not exists(
-        select *
-        from notification_record tb2
-        where tb.article_id=tb2.article_id and tb.source=tb2.source
-    )
-    """.strip()
-    
-    select_df=pd.read_sql_query(select_sql_query,engine).reset_index(drop=True)
-    
-    print(f'[優惠情報] 待通知篇數={select_df.shape[0]}')
-    
-    select_df.loc[:,_key_columns].to_sql(notification_table_name,engine,index=0,if_exists='append')
+    try:
+        _key_columns=['article_id','source']
+        notification_table_name = 'notification_record'
         
-    # 只推「真的有折扣力道」的好康：5折以下 / 買一送一 / 免費 / 補助 / 黑五…；
-    # 演唱會、跨年、開幕等活動頁與一般優惠碼整理視為雜訊（已寫入 notification_record，不會重評）。
-    candidates=[]
-    for _,row in select_df.iterrows():
-        score,reason=deal_score(row['title'],(row['brief_content'] if isinstance(row['brief_content'],str) else '')[:120],promo_source=True)
-        if score>=2:
-            candidates.append((row.to_dict(),Classification(BUCKET_DEAL,reason,score)))
-    picked=select_for_push(candidates,caps={BUCKET_DEAL:2}).get(BUCKET_DEAL,[])
-    print(f'[優惠情報] 達標 {len(candidates)} 篇，本次推播 {len(picked)} 篇')
+        #read all data not scan before
+        select_sql_query=f"""
+        select * 
+        from {table_name} tb
+        where not exists(
+            select *
+            from notification_record tb2
+            where tb.article_id=tb2.article_id and tb.source=tb2.source
+        )
+        """.strip()
+        
+        select_df=pd.read_sql_query(select_sql_query,engine).reset_index(drop=True)
+        
+        print(f'[優惠情報] 待通知篇數={select_df.shape[0]}')
+        
+        select_df.loc[:,_key_columns].to_sql(notification_table_name,engine,index=0,if_exists='append')
+            
+        # 只推「真的有折扣力道」的好康：5折以下 / 買一送一 / 免費 / 補助 / 黑五…；
+        # 演唱會、跨年、開幕等活動頁與一般優惠碼整理視為雜訊（已寫入 notification_record，不會重評）。
+        candidates=[]
+        for _,row in select_df.iterrows():
+            score,reason=deal_score(row['title'],(row['brief_content'] if isinstance(row['brief_content'],str) else '')[:120],promo_source=True)
+            if score>=2:
+                candidates.append((row.to_dict(),Classification(BUCKET_DEAL,reason,score)))
+        picked=select_for_push(candidates,caps={BUCKET_DEAL:2}).get(BUCKET_DEAL,[])
+        print(f'[優惠情報] 達標 {len(candidates)} 篇，本次推播 {len(picked)} 篇')
 
-    for row,cls in picked:
-        save_money_ch_notify.notify(msg=format_alert(row,cls))
-    
-    print('[優惠情報] Discord 通知已送出')
+        for row,cls in picked:
+            save_money_ch_notify.notify(msg=format_alert(row,cls))
+        
+        print('[優惠情報] Discord 通知已送出')
+    finally:
+        conn.close()
+        engine.dispose()

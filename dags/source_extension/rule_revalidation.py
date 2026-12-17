@@ -22,7 +22,9 @@ LOGGER = logging.getLogger(__name__)
 BACKFILL_START = dt.date(2015, 6, 1)
 BACKFILL_CHUNK_DAYS = 400
 INPUT_LOOKBACK_DAYS = 260
-FORWARD_PADDING_DAYS = 60
+# calendar days of future data needed so the longest holding period matures inside a
+# chunk (about 1.45 calendar days per session, plus Lunar New Year and typhoon closures)
+FORWARD_PADDING_DAYS = max(60, int(max(signal_rules.ALL_HORIZONS) * 1.75) + 20)
 RECOMPUTE_TRAILING_DAYS = 45
 RULE_TABLE_STATEMENTS = tuple(s for s in SCHEMA_STATEMENTS if "validated_rule_" in s)
 
@@ -70,18 +72,35 @@ def store_daily(cursor, rows: pd.DataFrame, chunk: int = 2000) -> int:
     return len(params)
 
 
+def registered_pairs() -> list[tuple[str, int]]:
+    return [(rule.id, int(h)) for rule in signal_rules.RULES for h in rule.horizons]
+
+
+def stored_coverage(cursor) -> dict[tuple[str, int], dt.date]:
+    """Newest stored signal date per (rule, horizon)."""
+
+    cursor.execute("SELECT rule_id, horizon, MAX(signal_date) FROM validated_rule_daily GROUP BY rule_id, horizon")
+    out = {}
+    for rule_id, horizon, value in cursor.fetchall():
+        if value is not None:
+            out[(str(rule_id), int(horizon))] = value.date() if isinstance(value, dt.datetime) else value
+    return out
+
+
 def latest_stored_date(cursor) -> dt.date | None:
-    """Newest date stored for the longest horizon: every shorter horizon is at least that fresh."""
+    """Oldest of the per-(rule, horizon) newest dates: every registered pair is at least that fresh.
 
-    cursor.execute("SELECT MAX(signal_date) FROM validated_rule_daily WHERE horizon=%s", (max(signal_rules.HORIZONS),))
-    row = cursor.fetchone()
-    value = row[0] if row else None
-    if value is None:
-        return None
-    return value.date() if isinstance(value, dt.datetime) else value
+    Pairs never stored at all are ignored here; ``refresh_daily`` backfills them first.
+    """
+
+    coverage = stored_coverage(cursor)
+    dates = [coverage[pair] for pair in registered_pairs() if pair in coverage]
+    return min(dates) if dates else None
 
 
-def daily_rows_for_range(stock_cursor, start: dt.date, end: dt.date, today: dt.date) -> pd.DataFrame:
+def daily_rows_for_range(
+    stock_cursor, start: dt.date, end: dt.date, today: dt.date, rule_ids: list[str] | None = None,
+) -> pd.DataFrame:
     """Date-level rows for signal dates in [start, end], from a window with enough history and future."""
 
     data_end = min(end + dt.timedelta(days=FORWARD_PADDING_DAYS), today)
@@ -90,7 +109,7 @@ def daily_rows_for_range(stock_cursor, start: dt.date, end: dt.date, today: dt.d
     if inputs["price"].empty:
         return pd.DataFrame(columns=rule_lifecycle.DAILY_COLUMNS)
     panel = signal_rules.compute_panel(inputs["price"], inputs["inst"], inputs["margin"], inputs["tdcc"])
-    daily = rule_lifecycle.daily_excess_table(panel)
+    daily = rule_lifecycle.daily_excess_table(panel, rule_ids=rule_ids)
     mask = (daily["signal_date"] >= pd.Timestamp(start)) & (daily["signal_date"] <= pd.Timestamp(end))
     return daily[mask]
 
@@ -102,27 +121,49 @@ def refresh_daily(ledger_cursor, stock_cursor, today: dt.date, rebuild: bool = F
     definition fix so old evidence rows are repaired too.
     """
 
-    last = None if rebuild else latest_stored_date(ledger_cursor)
-    stored = 0
-    if last is None:
+    def backfill(rule_ids: list[str] | None) -> int:
+        count = 0
         start = BACKFILL_START
         while start <= today:
             end = min(start + dt.timedelta(days=BACKFILL_CHUNK_DAYS - 1), today)
-            stored += store_daily(ledger_cursor, daily_rows_for_range(stock_cursor, start, end, today))
+            count += store_daily(ledger_cursor, daily_rows_for_range(stock_cursor, start, end, today, rule_ids))
             start = end + dt.timedelta(days=1)
-        return {"stored": stored, "seeded": 1}
+        return count
+
+    if rebuild:
+        return {"stored": backfill(None), "seeded": 1}
+    coverage = stored_coverage(ledger_cursor)
+    if not coverage:
+        return {"stored": backfill(None), "seeded": 1}
+    # a newly registered rule (or holding period) gets its own history once, without
+    # rewriting every other rule's rows
+    missing = sorted({rule_id for rule_id, h in registered_pairs() if (rule_id, h) not in coverage})
+    stored = backfill(missing) if missing else 0
+    last = latest_stored_date(ledger_cursor)
+    if last is None:
+        return {"stored": stored, "seeded": int(bool(missing)), "backfilled": missing}
     # recompute a trailing window: rows built while a feed was only partly landed get corrected
-    stored = store_daily(
+    stored += store_daily(
         ledger_cursor,
         daily_rows_for_range(stock_cursor, last - dt.timedelta(days=RECOMPUTE_TRAILING_DAYS), today, today),
     )
-    return {"stored": stored, "seeded": 0}
+    return {"stored": stored, "seeded": 0, "backfilled": missing}
 
 
 # --- status ----------------------------------------------------------------------------
 
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, float) and value != value:  # NaN is not valid JSON
+        return None
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
+
 def _evidence_json(evidence: dict[str, Any]) -> str:
-    return json.dumps(evidence, ensure_ascii=False, default=str)
+    return json.dumps(_json_safe(evidence), ensure_ascii=False, default=str)
 
 
 def read_statuses(cursor) -> dict[str, dict[str, Any]]:
@@ -185,13 +226,14 @@ def evaluate_statuses(
     verdict_table = rule_lifecycle.verdicts(summary) if not summary.empty else pd.DataFrame(
         columns=["signal", "horizon"]
     )
-    version = registry.get("ruleset") or signal_rules.RULESET_VERSION
+    ruleset = registry.get("ruleset") or signal_rules.RULESET_VERSION
     configured = {item["id"]: item for item in registry["rules"]}
     stored = read_statuses(ledger_cursor)
     changes: list[dict[str, Any]] = []
     for rule in signal_rules.RULES:
         config = configured.get(rule.id, {})
         current = stored.get(rule.id)
+        version = rule.family if rule.family != signal_rules.RULESET_VERSION else ruleset
         if current is None:
             evidence = rule_lifecycle.long_term_evidence(daily, verdict_table, rule.id, config.get("horizon_sessions"))
             decision = rule_lifecycle.seed_status(evidence)

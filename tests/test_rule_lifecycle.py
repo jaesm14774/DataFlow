@@ -22,7 +22,7 @@ def synthetic_daily(profiles, *, dates=None, seed=11):
     parts = []
     for rule_id in RULE_IDS:
         mean, win_p = profiles.get(rule_id, (0.0, 0.38))
-        for horizon in signal_rules.HORIZONS:
+        for horizon in signal_rules.RULES_BY_ID[rule_id].horizons:
             excess = rng.normal(mean, 1.2, len(dates))
             n = np.full(len(dates), 5)
             parts.append(pd.DataFrame({
@@ -272,3 +272,150 @@ def test_a_status_change_is_announced_once_the_next_trading_day():
     rule_revalidation.recent_transitions(Cursor(), tuesday)
     assert seen[0] == (dt.date(2026, 11, 13), monday)  # Saturday's decision is first shown on Monday
     assert seen[1] == (monday, tuesday)  # ...and no longer on Tuesday
+
+
+# --- versions registered after the fact (rules_v2) -------------------------------------------
+
+H60 = "foreign_trust_both_buy_3d_h60"
+
+
+def _forward_daily(mean, n_dates, *, history_mean=2.0, seed=5):
+    """Strong pre-registration history for the h60 version plus ``n_dates`` post-registration dates."""
+    rng = np.random.default_rng(seed)
+    start = pd.Timestamp(signal_rules.RULES_BY_ID[H60].oos_from)
+    dates = list(pd.bdate_range("2016-01-04", start - pd.Timedelta(days=1)))
+    dates += list(pd.bdate_range(start, periods=n_dates)) if n_dates else []
+    dates = pd.DatetimeIndex(dates)
+    means = np.where(dates < start, history_mean, mean)
+    return pd.DataFrame({
+        "rule_id": H60, "horizon": 60, "signal_date": dates, "n_names": 5,
+        "mean_excess_pct": rng.normal(means, 1.2), "n_win": 3,
+        "n_win_after_cost": rng.binomial(5, 0.62, len(dates)),
+        "base_n": 1000, "base_win_after_cost": 380,
+    })
+
+
+def test_each_rule_has_its_own_holding_periods_and_the_new_version_only_60():
+    assert signal_rules.RULES_BY_ID[H60].horizons == (60,)
+    assert signal_rules.RULES_BY_ID["foreign_trust_both_buy_3d"].horizons == (5, 10, 20)
+    assert 60 in signal_rules.ALL_HORIZONS
+    rng = np.random.default_rng(3)
+    sessions = pd.bdate_range("2020-01-01", periods=400)
+    codes = [f"{1101 + i}" for i in range(60)]
+    price = pd.DataFrame([
+        {"date": d, "code": c, "close": 50 + rng.normal(0, 1), "vol": 5000.0}
+        for d in sessions for c in codes
+    ])
+    inst = price[["date", "code"]].assign(foreign=1_000_000.0, trust=200_000.0, total=1_500_000.0)
+    panel = signal_rules.compute_panel(price, inst)
+    assert set(panel.forward) == set(signal_rules.ALL_HORIZONS)
+    assert panel.signals[H60].equals(panel.signals["foreign_trust_both_buy_3d"])
+    daily = lifecycle.daily_excess_table(panel, rule_ids=["foreign_trust_both_buy_3d", H60])
+    by_rule = daily.groupby("rule_id")["horizon"].unique().map(sorted).to_dict()
+    assert by_rule == {"foreign_trust_both_buy_3d": [5, 10, 20], H60: [60]}
+
+
+def test_the_new_version_does_not_change_the_original_familys_gate():
+    base = synthetic_daily({"breakout_60d_volume": (1.6, 0.62)})
+    base = base[base["rule_id"] != H60]
+    with_v2 = pd.concat([base, _forward_daily(3.0, 200)], ignore_index=True)
+    a = _gate(base).set_index(["signal", "horizon"])
+    b = _gate(with_v2).set_index(["signal", "horizon"])
+    shared = a.index
+    assert (a.loc[shared, "bh_pass"] == b.loc[shared, "bh_pass"]).all()
+    assert (a.loc[shared, "passes"] == b.loc[shared, "passes"]).all()
+
+
+def test_the_new_version_cannot_pass_on_the_history_it_was_chosen_from():
+    table = _gate(_forward_daily(0.0, 0, history_mean=3.0))
+    assert table[table["signal"] == H60].empty  # no post-registration dates: nothing to judge
+    ev = lifecycle.long_term_evidence(_forward_daily(0.0, 0, history_mean=3.0), table, H60)
+    assert ev.get("insufficient_data")
+
+
+def test_the_new_version_needs_enough_post_registration_dates_to_pass():
+    need = lifecycle.min_forward_dates(60)
+    assert need >= 480  # about 8 non-overlapping 60-session windows
+    few = _gate(_forward_daily(3.0, need - 20))
+    many = _gate(_forward_daily(3.0, need + 20))
+    assert not few[few["signal"] == H60].iloc[0]["passes"]
+    assert many[many["signal"] == H60].iloc[0]["passes"]
+    # its in-sample leg is everything before registration
+    assert many[many["signal"] == H60].iloc[0]["is_mean"] > 1.5
+
+
+def test_the_new_version_is_seeded_as_a_candidate_even_with_a_great_history(monkeypatch):
+    ledger = Ledger(monkeypatch)
+    daily = pd.concat([synthetic_daily({}), _forward_daily(0.0, 0, history_mean=3.0)], ignore_index=True)
+    reg = registry(seed_active={H60})
+    for item in reg["rules"]:
+        if item["id"] == H60:
+            item["horizon_sessions"] = 60
+    _evaluate(ledger, daily, reg)
+    assert ledger.statuses[H60]["status"] == lifecycle.CANDIDATE
+    assert ledger.statuses[H60]["horizon_sessions"] == 60
+    _evaluate(ledger, daily, reg, today=TODAY + dt.timedelta(days=400))
+    assert ledger.statuses[H60]["status"] == lifecycle.CANDIDATE
+
+
+class CoverageCursor:
+    def __init__(self, coverage):
+        self.coverage = coverage
+
+    def execute(self, sql, params=None):
+        assert "GROUP BY rule_id, horizon" in sql
+
+    def fetchall(self):
+        return [(rule_id, h, d) for (rule_id, h), d in self.coverage.items()]
+
+
+def test_a_newly_registered_rule_is_backfilled_alone_and_the_trailing_window_reaches_60_day_maturity(monkeypatch):
+    today = dt.date(2027, 3, 6)
+    coverage = {(r.id, h): dt.date(2027, 2, 3) for r in signal_rules.RULES for h in r.horizons if r.id != H60}
+    calls = []
+
+    def fake_rows(stock_cursor, start, end, today_, rule_ids=None):
+        calls.append((start, end, rule_ids))
+        if rule_ids == [H60]:
+            coverage[(H60, 60)] = dt.date(2026, 12, 1)  # what the backfill stores
+        return pd.DataFrame(columns=lifecycle.DAILY_COLUMNS)
+
+    monkeypatch.setattr(rule_revalidation, "daily_rows_for_range", fake_rows)
+    result = rule_revalidation.refresh_daily(CoverageCursor(coverage), object(), today)
+    backfill = [c for c in calls if c[2] == [H60]]
+    assert backfill and backfill[0][0] == rule_revalidation.BACKFILL_START and backfill[-1][1] == today
+    assert result["backfilled"] == [H60]
+    trailing = [c for c in calls if c[2] is None]
+    assert len(trailing) == 1
+    # the trailing recompute starts before the newest matured 60-session date, so new h60 rows land
+    assert trailing[0][0] <= dt.date(2026, 12, 1)
+    assert rule_revalidation.FORWARD_PADDING_DAYS >= 60 * 1.45 + 10
+
+
+def test_a_weekly_run_with_everything_stored_backfills_nothing(monkeypatch):
+    today = dt.date(2027, 3, 6)
+    coverage = {(r.id, h): dt.date(2027, 2, 3) for r in signal_rules.RULES for h in r.horizons}
+    coverage[(H60, 60)] = dt.date(2026, 12, 1)
+    calls = []
+    monkeypatch.setattr(
+        rule_revalidation, "daily_rows_for_range",
+        lambda s, start, end, t, rule_ids=None: calls.append((start, rule_ids)) or pd.DataFrame(columns=lifecycle.DAILY_COLUMNS),
+    )
+    result = rule_revalidation.refresh_daily(CoverageCursor(coverage), object(), today)
+    assert result["backfilled"] == [] and calls == [(dt.date(2026, 12, 1) - dt.timedelta(days=45), None)]
+
+
+def test_a_single_cell_family_still_needs_a_t_of_two():
+    """m=1 makes BH a plain one-sided p<=0.10 (t~1.28); the floor keeps a lucky stretch out."""
+    def table(t):
+        rows = []
+        for window, tt in (("IS", 3.0), ("OOS", t)):
+            rows.append({
+                "signal": H60, "horizon": 60, "window": window, "dates": 600,
+                "mean_excess_pct": 1.5, "mean_excess_after_cost_pct": 0.9, "t_nw": tt,
+                "stock_win_rate_after_cost": 0.50, "base_win_rate_after_cost": 0.39,
+            })
+        return lifecycle.verdicts(pd.DataFrame(rows)).iloc[0]
+    borderline = table(1.6)
+    assert borderline["bh_pass"] and not borderline["passes"]
+    assert table(2.5)["passes"]

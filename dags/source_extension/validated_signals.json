@@ -340,6 +340,12 @@
           "mean_excess_after_cost_pct": -0.7801594027349656
         }
       }
+    },
+    {
+      "id": "foreign_trust_both_buy_3d_h60",
+      "seed_status": "candidate",
+      "horizon_sessions": 60,
+      "max_names_shown": 5
     }
   ]
 }

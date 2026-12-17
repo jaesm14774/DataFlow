@@ -29,7 +29,7 @@ import numpy as np
 import pandas as pd
 
 RULESET_VERSION = "rules_v1"
-HORIZONS = (5, 10, 20)
+HORIZONS = (5, 10, 20)  # default holding periods (sessions); a rule may register its own
 ROUND_TRIP_COST_PCT = 0.6
 RET_CLIP = 0.5
 MIN_TURNOVER_NTD = 50_000_000
@@ -49,6 +49,12 @@ class Rule:
     # Bearish comparison groups stay in the tested family (so multiple-testing is honest)
     # and are tracked forever, but they are never promoted to a push.
     is_control: bool = False
+    horizons: tuple[int, ...] = HORIZONS
+    # A version chosen after looking at history must earn its push on data it has never
+    # seen: when set, its out-of-sample window (the gate) starts on this date instead of
+    # the shared split, and it is tested in its own multiple-testing family.
+    oos_from: str | None = None
+    family: str = "rules_v1"
 
     @property
     def publish_lag_sessions(self) -> int:
@@ -92,8 +98,19 @@ RULES: tuple[Rule, ...] = (
     Rule("tdcc_big_holder_down", "千張大戶持股週減",
          "持股超過 400 張的大股東占比單週減少 1 個百分點以上（偏空對照組）。",
          ("price", "tdcc"), "大戶持股週變化", "{:+.1f} 個百分點", is_control=True),
+    # rules_v2: versions registered after the 2026-12 stratified study
+    # (tools/signal_deepdive/REPORT.md). Same signal as foreign_trust_both_buy_3d, held 60
+    # sessions; the gate only counts signal dates from its registration on.
+    Rule("foreign_trust_both_buy_3d_h60", "外資＋投信同步連 3 日買超（60 日版）",
+         "與「外資＋投信同步連 3 日買超」同一條件，改以持有 60 個交易日衡量；"
+         "2026-12-17 登記，只用登記後的新資料判定是否推播。",
+         ("price", "inst"), "外資 5 日買超占 20 日均量", "{:.1f}%",
+         registered_on="2026-12-17", horizons=(60,), oos_from="2026-12-17", family="rules_v2"),
 )
 RULES_BY_ID = {rule.id: rule for rule in RULES}
+ALL_HORIZONS = tuple(sorted({h for rule in RULES for h in rule.horizons}))
+# same-signal versions: the panel computes the signal once and shares it
+SIGNAL_ALIASES = {"foreign_trust_both_buy_3d_h60": "foreign_trust_both_buy_3d"}
 
 
 @dataclass
@@ -204,6 +221,8 @@ def compute_panel(
 
     for name in list(signals):
         signals[name] = signals[name] & liquid
+    for alias, source in SIGNAL_ALIASES.items():
+        signals[alias] = signals[source]
 
     metrics = {
         "foreign_buy_5d_top": f5 * 100, "trust_buy_5d_top": t5 * 100,
@@ -214,10 +233,12 @@ def compute_panel(
         "tdcc_big_holder_up": d_big, "tdcc_big_holder_down": d_big,
         "oversold_foreign_buy": ret20 * 100, "foreign_sell_5d_bottom": f5 * 100,
     }
+    for alias, source in SIGNAL_ALIASES.items():
+        metrics[alias] = metrics[source]
     forward: dict[int, pd.DataFrame] = {}
     if with_forward:
         entry = close.shift(-1)
-        for horizon in HORIZONS:
+        for horizon in ALL_HORIZONS:
             forward[horizon] = ((close.shift(-1 - horizon) / entry - 1).clip(-RET_CLIP, RET_CLIP)) * 100.0
     return Panel(sessions, close, liquid, signals, metrics, forward)
 

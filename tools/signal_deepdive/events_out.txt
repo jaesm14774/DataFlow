@@ -1,0 +1,340 @@
+D:\DataFlow\tools\signal_deepdive\events_stats.py:38: FutureWarning: Logical ops (and, or, xor) between Pandas objects and dtype-less sequences (e.g. list, tuple) are deprecated and will raise in a future version. Wrap the object in a Series, Index, or np.array before operating instead.
+  t['BUY'] = [bool(flag.get(f'b{i}', False)) for i in t.index] & (t.ex_is > COST) & (t.ex_oos > COST)
+D:\DataFlow\tools\signal_deepdive\events_stats.py:39: FutureWarning: Logical ops (and, or, xor) between Pandas objects and dtype-less sequences (e.g. list, tuple) are deprecated and will raise in a future version. Wrap the object in a Series, Index, or np.array before operating instead.
+  t['AVOID'] = [bool(flag.get(f'a{i}', False)) for i in t.index] & (t.ex_is < 0) & (t.t_is <= -2) & (t.ex_oos < 0)
+cells 650 BUY 4 AVOID 7
+      set  h             dim       level    n  dates_is  dates_oos    ex     t  ex_is  ex_oos  t_is  t_oos yrs_pos    xi   BUY  AVOID
+  buyback  5             ALL         ALL  998       493        201 -0.05 -0.26  -0.31    0.59 -1.49   1.62    8/15 -0.09 False  False
+  buyback  5             ind          光電   77        53         19 -0.17 -0.26  -1.09    2.40 -2.85   1.92    5/15 -0.31 False  False
+  buyback  5             ind        內需消費   51        35         14  0.25  0.26   0.03    0.79  0.02   1.56    8/13  0.85 False  False
+  buyback  5             ind        其他電子  106        64         31 -0.11 -0.18  -0.31    0.31 -0.40   0.32    4/14 -0.29 False  False
+  buyback  5             ind         半導體  167       114         42  0.33  0.78   0.48   -0.10  0.96  -0.15   10/15  0.07 False  False
+  buyback  5             ind         原物料   99        52         36 -0.74 -1.91  -0.76   -0.71 -2.02  -0.94    4/15 -0.30 False  False
+  buyback  5             ind          機電   91        49         36 -0.03 -0.05  -1.28    1.68 -2.24   2.86    5/14  0.13 False  False
+  buyback  5             ind          生技   72        37         32 -0.28 -0.43   1.02   -1.79  1.17  -3.38    5/13  0.23 False  False
+  buyback  5             ind        通信網路   61        47         13  0.14  0.33   0.08    0.36  0.15   0.70    8/14 -0.06 False  False
+  buyback  5             ind       電子零組件  146        94         29  0.09  0.25  -0.24    1.14 -0.91   1.04    7/14 -0.13 False  False
+  buyback  5             ind        電腦週邊   58        49          8 -1.07 -1.63  -1.11   -0.81 -1.51    NaN    5/13 -1.32 False  False
+  buyback  5         quarter          Q1  246       108         52 -0.08 -0.19  -0.32    0.42 -0.59   0.72    5/15  0.00 False  False
+  buyback  5         quarter          Q2  276       118         60 -0.37 -1.34  -0.49   -0.12 -1.35  -0.31    5/15 -0.23 False  False
+  buyback  5         quarter          Q3  255       140         40  0.11  0.27  -0.17    1.07 -0.41   1.01    8/15 -0.29 False  False
+  buyback  5         quarter          Q4  221       127         49  0.14  0.35  -0.30    1.27 -0.72   1.49    7/15  0.19 False  False
+  buyback  5           trend  多頭(>MA120)  108        71         21 -0.22 -0.43  -0.62    1.14 -1.06   2.39    5/11 -0.39 False  False
+  buyback  5           trend  空頭(<MA120)  890       422        180 -0.02 -0.11  -0.26    0.53 -1.11   1.32    8/15 -0.06 False  False
+  buyback  5         mkt_vol           中  333       187         68 -0.14 -0.43  -0.28    0.25 -0.72   0.49    5/15 -0.12 False  False
+  buyback  5         mkt_vol           低  333       216         75 -0.11 -0.39  -0.52    1.08 -1.86   1.88    8/15 -0.06 False  False
+  buyback  5         mkt_vol           高  332        90         58  0.21  0.68   0.11    0.38  0.29   0.68    6/11 -0.10 False  False
+  buyback  5            size           中  331       184         84 -0.17 -0.66  -0.29    0.11 -0.89   0.30    6/15 -0.10 False  False
+  buyback  5            size           大  268       165         68  0.09  0.22  -0.33    1.09 -0.69   1.72    9/15 -0.08 False  False
+  buyback  5            size           小  399       234        101 -0.15 -0.65  -0.39    0.41 -1.84   0.74    4/15 -0.10 False  False
+  buyback  5             mkt          上市  662       359        141 -0.12 -0.61  -0.40    0.59 -1.81   1.44    8/15 -0.17 False  False
+  buyback  5             mkt          上櫃  336       193         89 -0.03 -0.09  -0.10    0.13 -0.28   0.27    9/15  0.06 False  False
+  buyback  5             era     2010-14  126       112          0 -0.82 -2.06  -0.82     NaN -2.06    NaN     0/3 -0.58 False  False
+  buyback  5             era     2015-18  321       227          0 -0.47 -1.58  -0.47     NaN -1.58    NaN     1/4 -0.46 False  False
+  buyback  5             era     2019-22  241       154          0  0.29  0.73   0.29     NaN  0.73    NaN     3/4 -0.04 False  False
+  buyback  5             era     2023-26  310         0        201  0.59  1.62    NaN    0.59   NaN   1.62     4/4  0.44 False  False
+  buyback  5          prerun           中  331       197        100 -0.20 -0.95  -0.48    0.34 -1.80   1.06    6/15 -0.17 False  False
+  buyback  5          prerun           低  331       143         47 -0.12 -0.28  -0.11   -0.16 -0.20  -0.29    6/13 -0.06 False  False
+  buyback  5          prerun           高  332       216         81  0.09  0.35  -0.30    1.14 -1.14   1.89    7/15 -0.04 False  False
+  buyback  5         purpose        維護信用  357       221         77 -0.29 -1.11  -0.43    0.11 -1.33   0.29    6/15 -0.23 False  False
+  buyback  5         purpose        轉讓員工  641       335        153  0.10  0.37  -0.22    0.79 -0.76   1.59    6/15 -0.02 False  False
+  buyback  5         history 過去執行率50-80%  423       233        114 -0.13 -0.49  -0.51    0.65 -1.53   1.59    7/15 -0.25 False  False
+  buyback  5         history   過去執行率<50%  169       124         35 -0.17 -0.44  -0.13   -0.31 -0.30  -0.35    5/15 -0.26 False  False
+  buyback  5         history   過去執行率≥80%  257       156         68 -0.10 -0.34  -0.09   -0.12 -0.30  -0.18    8/15  0.05 False  False
+  buyback  5         history          首次  149        90         40  0.19  0.32  -0.07    0.78 -0.10   0.86   10/15  0.29 False  False
+  buyback  5     px_vs_range      股價在區間內  967       488        196 -0.04 -0.23  -0.29    0.57 -1.35   1.51    7/15 -0.10 False  False
+  buyback  5 amt_vs_turnover           中  332       205         82  0.04  0.17  -0.07    0.32 -0.22   0.64   10/15  0.01 False  False
+  buyback  5 amt_vs_turnover           低  333       188         79 -0.09 -0.33  -0.40    0.63 -1.43   1.03    7/15  0.02 False  False
+  buyback  5 amt_vs_turnover           高  333       194         84 -0.07 -0.22  -0.41    0.71 -1.00   1.79    8/15 -0.32 False  False
+  buyback  5           liq50       False  583       328        125 -0.30 -1.41  -0.61    0.50 -2.73   1.08    5/15 -0.34 False  False
+  buyback  5           liq50        True  415       220        106  0.22  0.77   0.09    0.49  0.24   1.20   10/15  0.24 False  False
+  buyback 10             ALL         ALL  997       493        201  0.03  0.10   0.20   -0.40  0.58  -0.83    6/15 -0.03 False  False
+  buyback 10             ind          光電   76        53         18 -0.26 -0.35  -0.95    1.78 -1.47   1.65    6/15 -0.87 False  False
+  buyback 10             ind        內需消費   51        35         14  0.64  0.59   0.72    0.44  0.48   0.61    7/13  1.38 False  False
+  buyback 10             ind        其他電子  106        64         31  0.40  0.57   1.02   -0.88  1.48  -0.63    7/14  0.04 False  False
+  buyback 10             ind         半導體  167       114         42  1.19  1.68   1.58    0.12  1.70   0.19    9/15  0.56 False  False
+  buyback 10             ind         原物料   99        52         36 -1.88 -4.15  -1.99   -1.72 -5.17  -1.80    2/15 -1.12 False   True
+  buyback 10             ind          機電   91        49         36  0.31  0.41  -0.88    1.93 -1.03   3.30    6/14  0.38 False  False
+  buyback 10             ind          生技   72        37         32 -1.04 -0.78   1.67   -4.17  1.18  -3.88    5/13 -0.27 False  False
+  buyback 10             ind        通信網路   61        47         13  0.91  1.06   0.95    0.76  0.91   1.26    8/14  0.70 False  False
+  buyback 10             ind       電子零組件  146        94         29  0.31  0.87   0.40    0.04  1.09   0.05    8/14 -0.21 False  False
+  buyback 10             ind        電腦週邊   58        49          8 -0.95 -1.13  -1.16    0.34 -1.21    NaN    6/13 -1.03 False  False
+  buyback 10         quarter          Q1  246       108         52 -0.47 -0.91  -0.67   -0.05 -0.98  -0.07    5/15 -0.32 False  False
+  buyback 10         quarter          Q2  276       118         60 -0.05 -0.10   0.13   -0.42  0.22  -0.49    8/15 -0.04 False  False
+  buyback 10         quarter          Q3  254       140         40  0.30  0.54   0.56   -0.63  0.81  -1.27    8/15 -0.14 False  False
+  buyback 10         quarter          Q4  221       127         49  0.28  0.50   0.60   -0.55  0.90  -0.61    6/15  0.42 False  False
+  buyback 10           trend  多頭(>MA120)  108        71         21 -0.12 -0.15  -0.01   -0.48 -0.01  -0.71    4/11 -0.33 False  False
+  buyback 10           trend  空頭(<MA120)  889       422        180  0.05  0.16   0.24   -0.39  0.64  -0.73    6/15  0.00 False  False
+  buyback 10         mkt_vol           中  333       187         68  0.35  0.83   0.67   -0.51  1.40  -0.63   10/15  0.38 False  False
+  buyback 10         mkt_vol           低  333       216         75 -0.22 -0.44  -0.17   -0.39 -0.27  -0.47    7/15 -0.26 False  False
+  buyback 10         mkt_vol           高  331        90         58 -0.04 -0.11   0.11   -0.27  0.19  -0.49    5/11 -0.22 False  False
+  buyback 10            size           中  331       184         84 -0.12 -0.28   0.09   -0.58  0.15  -1.42    6/15  0.00 False  False
+  buyback 10            size           大  267       165         68  0.16  0.30   0.42   -0.48  0.64  -0.53    7/15 -0.14 False  False
+  buyback 10            size           小  399       234        101 -0.05 -0.13  -0.04   -0.06 -0.12  -0.06    8/15  0.01 False  False
+  buyback 10             mkt          上市  661       359        141  0.04  0.12   0.15   -0.26  0.42  -0.43    8/15 -0.08 False  False
+  buyback 10             mkt          上櫃  336       193         89 -0.02 -0.04   0.38   -0.89  0.66  -1.09    8/15  0.06 False  False
+  buyback 10             era     2010-14  126       112          0 -0.99 -1.27  -0.99     NaN -1.27    NaN     0/3 -0.63 False  False
+  buyback 10             era     2015-18  321       227          0  0.12  0.27   0.12     NaN  0.27    NaN     2/4  0.07 False  False
+  buyback 10             era     2019-22  241       154          0  1.18  2.18   1.18     NaN  2.18    NaN     3/4  0.41 False  False
+  buyback 10             era     2023-26  309         0        201 -0.40 -0.83    NaN   -0.40   NaN  -0.83     1/4 -0.24 False  False
+  buyback 10          prerun           中  330       197         99 -0.46 -1.34  -0.28   -0.84 -0.71  -1.26    6/15 -0.38 False  False
+  buyback 10          prerun           低  331       143         47  0.38  0.66   0.73   -0.70  1.09  -0.73    6/13  0.27 False  False
+  buyback 10          prerun           高  332       216         81  0.18  0.45   0.24    0.02  0.49   0.03    6/15  0.01 False  False
+  buyback 10         purpose        維護信用  357       221         77  0.22  0.54   0.33   -0.10  0.65  -0.21    9/15  0.11 False  False
+  buyback 10         purpose        轉讓員工  640       335        153 -0.03 -0.07   0.17   -0.45  0.37  -0.65    5/15 -0.11 False  False
+  buyback 10         history 過去執行率50-80%  423       233        114 -0.39 -1.02  -0.33   -0.50 -0.65  -1.03    5/15 -0.52 False  False
+  buyback 10         history   過去執行率<50%  168       124         34 -0.05 -0.08   0.37   -1.55  0.58  -2.67    4/15 -0.09 False  False
+  buyback 10         history   過去執行率≥80%  257       156         68  0.57  1.20   0.93   -0.25  1.97  -0.24   11/15  0.42 False  False
+  buyback 10         history          首次  149        90         40  0.40  0.55   0.50    0.17  0.56   0.14    7/15  0.64 False  False
+  buyback 10     px_vs_range      股價在區間內  966       488        196  0.06  0.19   0.22   -0.34  0.59  -0.68    7/15 -0.03 False  False
+  buyback 10 amt_vs_turnover           中  332       205         82  0.15  0.34   0.25   -0.10  0.44  -0.18    9/15 -0.06 False  False
+  buyback 10 amt_vs_turnover           低  333       188         79  0.37  0.87   0.75   -0.55  1.57  -0.70   11/15  0.34 False  False
+  buyback 10 amt_vs_turnover           高  332       194         83 -0.08 -0.22  -0.13    0.04 -0.28   0.07    6/15 -0.38 False  False
+  buyback 10           liq50       False  583       328        125 -0.23 -0.69  -0.25   -0.18 -0.70  -0.23    6/15 -0.18 False  False
+  buyback 10           liq50        True  414       220        106  0.35  0.85   0.92   -0.81  1.64  -1.74    7/15  0.18 False  False
+  buyback 20             ALL         ALL  997       493        200  0.29  0.86   0.47   -0.13  1.13  -0.21    8/15  0.30 False  False
+  buyback 20             ind          光電   77        53         19 -0.16 -0.18   0.06   -0.78  0.08  -0.39    7/15 -0.94 False  False
+  buyback 20             ind        內需消費   51        35         14 -0.57 -0.50   0.38   -2.95  0.27  -5.90    7/13  0.82 False  False
+  buyback 20             ind        其他電子  105        64         30  0.81  1.09   1.04    0.31  1.18   0.25    7/14  0.78 False  False
+  buyback 20             ind         半導體  167       114         42  2.05  2.28   2.49    0.87  2.00   0.57   10/15  1.15 False  False
+  buyback 20             ind         原物料   99        52         36 -2.21 -5.95  -2.55   -1.71 -4.49  -4.23    3/15 -0.91 False   True
+  buyback 20             ind          機電   91        49         36 -0.62 -0.88  -1.14    0.10 -1.33   0.13    3/14 -0.35 False  False
+  buyback 20             ind          生技   72        37         32  0.99  0.47   4.50   -3.07  4.22  -1.85    7/13  2.02 False  False
+  buyback 20             ind        通信網路   61        47         13  1.30  0.75   0.95    2.58  0.45   1.67    8/14  1.12 False  False
+  buyback 20             ind       電子零組件  146        94         29  0.88  1.83   0.44    2.29  1.08   2.70    9/14 -0.20 False  False
+  buyback 20             ind        電腦週邊   58        49          8  0.28  0.23  -0.71    6.38 -0.97    NaN    7/13 -0.16 False  False
+  buyback 20         quarter          Q1  246       108         52 -0.63 -0.94  -0.86   -0.16 -0.94  -0.23    4/15  0.15 False  False
+  buyback 20         quarter          Q2  276       118         60  0.81  1.31   0.84    0.75  1.02   0.73    7/15  0.73 False  False
+  buyback 20         quarter          Q3  255       140         40  0.20  0.35   0.34   -0.27  0.53  -0.25   10/15 -0.20 False  False
+  buyback 20         quarter          Q4  220       127         48  0.71  1.07   1.39   -1.08  2.24  -0.91   10/15  0.52 False  False
+  buyback 20           trend  多頭(>MA120)  108        71         21 -0.46 -0.72  -0.71    0.38 -0.95   0.39    4/11 -0.56 False  False
+  buyback 20           trend  空頭(<MA120)  889       422        179  0.41  1.08   0.66   -0.19  1.46  -0.28    8/15  0.41 False  False
+  buyback 20         mkt_vol           中  333       187         68  0.73  1.54   1.06   -0.19  1.77  -0.29   10/15  1.05 False  False
+  buyback 20         mkt_vol           低  333       216         75 -0.21 -0.32  -0.05   -0.67 -0.07  -0.48    8/15 -0.22 False  False
+  buyback 20         mkt_vol           高  331        90         57  0.54  0.88   0.47    0.65  0.58   0.71    8/11  0.07 False  False
+  buyback 20            size           中  331       184         84  0.19  0.37   0.35   -0.17  0.54  -0.24    9/15  0.35 False  False
+  buyback 20            size           大  267       165         67  0.37  0.47  -0.10    1.55 -0.11   1.11    6/15 -0.05 False  False
+  buyback 20            size           小  399       234        101  0.44  0.81   0.91   -0.66  1.77  -0.51    9/15  0.50 False  False
+  buyback 20             mkt          上市  662       359        141  0.18  0.50   0.39   -0.34  1.08  -0.37    8/15  0.10 False  False
+  buyback 20             mkt          上櫃  335       193         88  0.64  1.11   1.03   -0.20  1.43  -0.20    7/15  0.70 False  False
+  buyback 20             era     2010-14  126       112          0  0.07  0.07   0.07     NaN  0.07    NaN     1/3  0.43 False  False
+  buyback 20             era     2015-18  321       227          0 -0.06 -0.11  -0.06     NaN -0.11    NaN     2/4 -0.02 False  False
+  buyback 20             era     2019-22  241       154          0  1.53  3.18   1.53     NaN  3.18    NaN     4/4  0.90 False  False
+  buyback 20             era     2023-26  309         0        200 -0.13 -0.21    NaN   -0.13   NaN  -0.21     1/4  0.12 False  False
+  buyback 20          prerun           中  331       197        100 -0.30 -0.69   0.27   -1.44  0.62  -1.90    8/15 -0.19 False  False
+  buyback 20          prerun           低  330       143         46  0.81  1.33   0.75    0.98  0.98   1.44   10/13  0.77 False  False
+  buyback 20          prerun           高  332       216         81  0.43  0.84   0.47    0.31  0.70   0.49    8/15  0.37 False  False
+  buyback 20         purpose        維護信用  357       221         77 -0.12 -0.24   0.26   -1.23  0.47  -1.16    6/15 -0.12 False  False
+  buyback 20         purpose        轉讓員工  640       335        152  0.54  1.10   0.59    0.40  1.13   0.39    6/15  0.53 False  False
+  buyback 20         history 過去執行率50-80%  423       233        114  0.17  0.45   0.54   -0.58  1.06  -1.43    8/15  0.01 False  False
+  buyback 20         history   過去執行率<50%  169       124         35  0.03  0.04   0.44   -1.44  0.67  -1.41    8/15  0.03 False  False
+  buyback 20         history   過去執行率≥80%  256       156         67  1.14  2.40   1.33    0.70  2.55   0.66   13/15  0.83 False  False
+  buyback 20         history          首次  149        90         40  0.20  0.33   0.15    0.30  0.19   0.42    6/15  0.51 False  False
+  buyback 20     px_vs_range      股價在區間內  966       488        195  0.40  1.14   0.56   -0.02  1.35  -0.04    9/15  0.34 False  False
+  buyback 20 amt_vs_turnover           中  332       205         82  0.76  1.45   0.96    0.26  1.49   0.30   11/15  0.79 False  False
+  buyback 20 amt_vs_turnover           低  332       188         78  0.89  1.92   0.99    0.64  1.68   0.81   12/15  0.69 False  False
+  buyback 20 amt_vs_turnover           高  333       194         84 -0.29 -0.63  -0.17   -0.56 -0.33  -0.61    5/15 -0.57 False  False
+  buyback 20           liq50       False  583       328        125  0.18  0.45   0.38   -0.35  0.90  -0.38    8/15  0.24 False  False
+  buyback 20           liq50        True  414       220        105  0.42  0.90   0.60    0.06  1.07   0.07    7/15  0.39 False  False
+  buyback 60             ALL         ALL  983       490        193  0.26  0.34   0.66   -0.78  1.17  -0.39    8/15  0.41 False  False
+  buyback 60             ind          光電   75        52         18  0.17  0.22   0.36   -0.37  0.51  -0.20    9/15 -0.11 False  False
+  buyback 60             ind        內需消費   51        35         14 -3.21 -3.74  -2.39   -5.25 -2.16  -3.15    3/13 -1.00 False   True
+  buyback 60             ind        其他電子  102        63         28  2.50  1.08  -0.19    8.56 -0.15   2.63    8/14  2.46 False  False
+  buyback 60             ind         半導體  163       113         39  3.69  5.53   4.57    1.13  6.36   0.68   12/15  2.02  True  False
+  buyback 60             ind         原物料   97        52         34 -3.38 -2.26  -1.19   -6.72 -2.60  -7.03    4/15 -1.94 False  False
+  buyback 60             ind          機電   91        49         36 -0.87 -1.47  -0.75   -1.03 -0.83  -0.96    6/14  0.39 False  False
+  buyback 60             ind          生技   72        37         32 -0.39 -0.19   3.66   -5.07  4.56  -4.63    6/13  1.98 False  False
+  buyback 60             ind        通信網路   61        47         13  0.78  1.02   1.28   -1.02  1.86  -1.67    5/14  0.27 False  False
+  buyback 60             ind       電子零組件  143        92         28  2.63  2.95   1.84    5.23  1.43   5.78   10/14  0.78 False  False
+  buyback 60             ind        電腦週邊   58        49          8 -1.80 -0.96  -3.57    9.06 -3.85    NaN    4/13 -2.41 False  False
+  buyback 60         quarter          Q1  246       108         52 -0.19 -0.15   1.17   -3.02  1.52  -1.52   10/15  1.12 False  False
+  buyback 60         quarter          Q2  273       117         60  0.87  1.14   0.27    2.04  0.47   1.71    9/15  0.72 False  False
+  buyback 60         quarter          Q3  253       139         39 -0.23 -0.26  -0.35    0.20 -0.33   0.19    7/15 -0.48 False  False
+  buyback 60         quarter          Q4  211       126         42  0.55  0.57   1.71   -2.92  3.27  -2.12   10/14  0.24 False  False
+  buyback 60           trend  多頭(>MA120)  107        70         21  1.55  1.32  -0.15    7.23 -0.13   6.88    8/11  1.83 False  False
+  buyback 60           trend  空頭(<MA120)  876       420        172  0.06  0.07   0.80   -1.75  1.17  -1.03    9/15  0.24 False  False
+  buyback 60         mkt_vol           中  328       186         65  0.91  2.10   1.09    0.38  2.20   0.49   10/15  1.05 False  False
+  buyback 60         mkt_vol           低  330       214         75 -0.68 -0.48  -0.06   -2.46 -0.05  -0.70    7/15 -0.39 False  False
+  buyback 60         mkt_vol           高  325        90         53  1.01  1.62   1.49    0.19  1.85   0.19    7/11  0.58 False  False
+  buyback 60            size           中  329       184         82  0.45  0.44   0.58    0.15  0.57   0.07    9/15  0.47 False  False
+  buyback 60            size           大  260       162         63  0.39  0.70   0.75   -0.53  1.02  -0.47    8/15  0.01 False  False
+  buyback 60            size           小  394       233         98 -0.00 -0.00   0.46   -1.11  0.61  -0.37    8/15  0.62 False  False
+  buyback 60             mkt          上市  652       356        138  0.02  0.02   0.40   -0.97  0.74  -0.57    9/15  0.16 False  False
+  buyback 60             mkt          上櫃  331       193         84  1.20  1.09   1.82   -0.21  1.73  -0.11    7/15  0.91 False  False
+  buyback 60             era     2010-14  126       112          0 -0.75 -0.49  -0.75     NaN -0.49    NaN     1/3 -0.50 False  False
+  buyback 60             era     2015-18  317       225          0  0.92  1.43   0.92     NaN  1.43    NaN     3/4  0.28 False  False
+  buyback 60             era     2019-22  240       153          0  1.32  2.33   1.32     NaN  2.33    NaN     2/4  1.44 False  False
+  buyback 60             era     2023-26  300         0        193 -0.78 -0.39    NaN   -0.78   NaN  -0.39     2/4  0.11 False  False
+  buyback 60          prerun           中  327       197         96 -0.91 -0.90  -0.71   -1.33 -0.93  -0.60    5/15 -0.73 False  False
+  buyback 60          prerun           低  325       141         43 -0.42 -0.60  -0.06   -1.63 -0.08  -1.29    5/13  0.19 False  False
+  buyback 60          prerun           高  328       215         80  1.38  1.11   2.09   -0.54  1.72  -0.29    8/15  1.65 False  False
+  buyback 60         purpose        維護信用  353       219         75 -0.02 -0.02   0.86   -2.57  1.69  -0.91   10/15 -0.24 False  False
+  buyback 60         purpose        轉讓員工  630       333        146  0.21  0.30   0.42   -0.28  0.57  -0.21    6/15  0.78 False  False
+  buyback 60         history 過去執行率50-80%  417       232        111  0.30  0.28   1.44   -2.06  1.68  -1.23    9/15  0.10 False  False
+  buyback 60         history   過去執行率<50%  168       124         35 -0.07 -0.18   0.12   -0.75  0.24  -0.78    7/15  0.19 False  False
+  buyback 60         history   過去執行率≥80%  251       153         65  1.65  2.04   1.69    1.54  2.60   0.70   10/15  1.15 False  False
+  buyback 60         history          首次  147        90         38 -0.82 -0.86  -0.83   -0.77 -0.62  -0.67    6/15  0.27 False  False
+  buyback 60     px_vs_range      股價在區間內  954       485        190  0.36  0.48   0.85   -0.89  1.55  -0.45    9/15  0.52 False  False
+  buyback 60 amt_vs_turnover           中  328       204         79 -0.64 -0.65  -0.29   -1.52 -0.40  -0.58    8/15 -0.83 False  False
+  buyback 60 amt_vs_turnover           低  325       185         76  2.03  2.06   1.95    2.22  1.73   1.08   10/15  2.39 False  False
+  buyback 60 amt_vs_turnover           高  330       194         81  0.20  0.29   0.95   -1.58  1.40  -1.60    7/15 -0.30 False  False
+  buyback 60           liq50       False  578       327        122 -0.18 -0.19   0.08   -0.87  0.15  -0.29    8/15  0.24 False  False
+  buyback 60           liq50        True  405       217        100  0.82  1.08   1.40   -0.45  1.41  -0.81    9/15  0.65 False  False
+call_POST  5             ALL         ALL 9770       182        201 -0.00 -0.02  -0.08    0.07 -0.43   0.56    8/15 -0.00 False  False
+call_POST  5             ind          光電  504        74        155 -0.14 -0.46   0.03   -0.22  0.08  -0.55    6/12 -0.26 False  False
+call_POST  5             ind        內需消費  627        85        135 -0.13 -0.46   0.60   -0.59  1.74  -1.52    5/10 -0.19 False  False
+call_POST  5             ind          其他  311        53        115 -0.67 -2.80  -0.71   -0.65 -1.35  -2.56     1/9 -0.65 False  False
+call_POST  5             ind        其他電子  880       105        178  0.34  1.47   0.41    0.31  1.18   0.98    5/11  0.02 False  False
+call_POST  5             ind         半導體 1602       119        188  0.37  1.68   0.46    0.31  1.19   1.19    5/11  0.24 False  False
+call_POST  5             ind         原物料 1021        93        149 -0.31 -1.39  -0.14   -0.41 -0.34  -1.63     4/9  0.09 False  False
+call_POST  5             ind          機電  815        89        159 -0.26 -1.04  -0.22   -0.29 -0.48  -0.95     5/9 -0.14 False  False
+call_POST  5             ind          營建  274        49        112 -0.23 -0.62  -0.06   -0.31 -0.10  -0.65     3/9 -0.18 False  False
+call_POST  5             ind          生技  482        85        134 -0.47 -1.43  -0.92   -0.18 -1.57  -0.49     2/7  0.05 False  False
+call_POST  5             ind          航運  291        50        105 -0.17 -0.45  -0.50   -0.01 -0.64  -0.03     4/7 -0.23 False  False
+call_POST  5             ind        通信網路  448        73        140 -0.36 -1.63  -0.14   -0.47 -0.47  -1.62     3/9 -0.20 False  False
+call_POST  5             ind          金融  581        61        142  0.29  1.24   0.29    0.28  0.56   1.18     5/7  0.06 False  False
+call_POST  5             ind       電子零組件 1147       103        174  0.53  2.38   0.54    0.52  1.36   1.98   10/14  0.22 False  False
+call_POST  5             ind        電腦週邊  787        89        163  0.01  0.03   0.19   -0.09  0.34  -0.31    6/10 -0.07 False  False
+call_POST  5          call_q          Q1 1748        34         49 -0.03 -0.09   0.11   -0.13  0.14  -0.48    5/12  0.02 False  False
+call_POST  5          call_q          Q2 2396        50         55 -0.12 -0.60  -0.17   -0.08 -0.47  -0.37    4/13  0.05 False  False
+call_POST  5          call_q          Q3 2392        49         54  0.12  0.79  -0.12    0.34 -0.65   1.53    6/12 -0.12 False  False
+call_POST  5          call_q          Q4 3234        54         51  0.08  0.26   0.30   -0.16  0.63  -0.59    7/14  0.04 False  False
+call_POST  5           trend  多頭(>MA120) 1801        34         43 -0.18 -0.77  -0.62    0.16 -1.45   1.06     2/9  0.03 False  False
+call_POST  5           trend  空頭(<MA120) 7969       148        158  0.04  0.31   0.05    0.04  0.20   0.26    8/15 -0.01 False  False
+call_POST  5         mkt_vol           中 3265        51         67  0.30  1.15   0.54    0.11  1.05   0.54    8/13 -0.04 False  False
+call_POST  5         mkt_vol           低 3310        63         79 -0.21 -0.94  -0.68    0.16 -1.62   0.91    7/15  0.01 False  False
+call_POST  5         mkt_vol           高 3195        68         55 -0.05 -0.23   0.02   -0.13  0.05  -0.55    4/11  0.03 False  False
+call_POST  5            size           中 2767       137        193  0.05  0.33  -0.08    0.14 -0.34   0.88    8/14 -0.08 False  False
+call_POST  5            size           大 4932       128        198 -0.02 -0.12  -0.11    0.04 -0.38   0.23    7/13  0.10 False  False
+call_POST  5            size           小 2071       138        178  0.16  0.94   0.33    0.03  1.11   0.17    7/15 -0.12 False  False
+call_POST  5             mkt          上市 9085       132        201 -0.05 -0.44  -0.22    0.06 -1.03   0.55     5/7 -0.00 False  False
+call_POST  5             mkt          上櫃  685       163          1 -0.02 -0.07  -0.02    0.18 -0.07    NaN    5/12  0.03 False  False
+call_POST  5             era     2019-22 2940       144          0 -0.02 -0.12  -0.02     NaN -0.12    NaN     3/4  0.02 False  False
+call_POST  5             era     2023-26 6791         0        201  0.07  0.56    NaN    0.07   NaN   0.56     3/4 -0.01 False  False
+call_POST  5          prerun           中 3273       134        198  0.01  0.07   0.00    0.01  0.01   0.08    8/14  0.03 False  False
+call_POST  5          prerun           低 3211       116        191 -0.30 -2.01  -0.67   -0.09 -2.51  -0.50    5/13 -0.21 False  False
+call_POST  5          prerun           高 3273       139        193  0.22  1.22  -0.05    0.41 -0.17   1.90    7/15  0.18 False  False
+call_POST  5           liq50       False 2771       156        187  0.11  0.86   0.19    0.06  0.88   0.33    8/15 -0.11 False  False
+call_POST  5           liq50        True 6999       142        201 -0.00 -0.00  -0.14    0.10 -0.64   0.70    6/15  0.04 False  False
+call_POST 10             ALL         ALL 9698       182        200 -0.41 -2.55  -0.71   -0.15 -2.51  -0.96    4/15 -0.23 False  False
+call_POST 10             ind          光電  504        74        154 -0.64 -1.32  -0.51   -0.70 -0.76  -1.10    3/12 -0.59 False  False
+call_POST 10             ind        內需消費  624        85        134 -1.14 -2.41  -0.36   -1.64 -0.52  -2.67    3/10 -0.79 False  False
+call_POST 10             ind          其他  308        53        114 -0.79 -2.34  -0.24   -1.04 -0.33  -3.19     2/9 -0.76 False  False
+call_POST 10             ind        其他電子  876       105        177  0.09  0.27   0.16    0.05  0.28   0.12    4/11 -0.26 False  False
+call_POST 10             ind         半導體 1592       119        187  0.50  1.47   0.37    0.59  0.66   1.35    7/11  0.08 False  False
+call_POST 10             ind         原物料 1011        93        148 -0.74 -2.37  -0.10   -1.14 -0.24  -2.82     2/9 -0.03 False  False
+call_POST 10             ind          機電  811        89        158 -0.67 -1.85  -0.60   -0.71 -0.86  -1.72     3/9 -0.44 False  False
+call_POST 10             ind          營建  272        49        111 -0.67 -1.18   0.10   -1.01  0.09  -1.65     4/9 -0.46 False  False
+call_POST 10             ind          生技  481        85        133 -0.82 -1.53  -0.77   -0.85 -0.73  -1.49     2/7  0.03 False  False
+call_POST 10             ind          航運  291        50        105 -0.32 -0.59  -0.89   -0.05 -0.84  -0.09     3/7 -0.46 False  False
+call_POST 10             ind        通信網路  441        73        139 -0.37 -0.97  -0.50   -0.31 -1.20  -0.57     1/9 -0.51 False  False
+call_POST 10             ind          金融  571        61        141  0.31  0.89  -0.04    0.46 -0.09   1.02     5/7  0.08 False  False
+call_POST 10             ind       電子零組件 1135       103        173  0.24  0.72   0.03    0.36  0.10   0.74    5/14 -0.04 False  False
+call_POST 10             ind        電腦週邊  781        89        162 -0.17 -0.44  -0.08   -0.23 -0.10  -0.54    4/10 -0.33 False  False
+call_POST 10          call_q          Q1 1748        34         49 -0.04 -0.11   0.14   -0.17  0.21  -0.40    6/12 -0.14 False  False
+call_POST 10          call_q          Q2 2395        50         55 -0.51 -1.84  -0.89   -0.17 -1.98  -0.59    5/13 -0.13 False  False
+call_POST 10          call_q          Q3 2393        49         54 -0.48 -1.55  -0.97   -0.03 -1.79  -0.16    2/12 -0.31 False  False
+call_POST 10          call_q          Q4 3162        54         50 -0.34 -0.89  -0.22   -0.48 -0.32  -1.35    5/14 -0.30 False  False
+call_POST 10           trend  多頭(>MA120) 1801        34         43 -0.80 -1.49  -2.04    0.19 -2.70   1.22     4/9 -0.04 False  False
+call_POST 10           trend  空頭(<MA120) 7897       148        157 -0.32 -1.74  -0.40   -0.24 -1.30  -1.17    4/15 -0.28 False  False
+call_POST 10         mkt_vol           中 3264        51         67 -0.07 -0.24  -0.14   -0.02 -0.24  -0.08    6/13 -0.22 False  False
+call_POST 10         mkt_vol           低 3311        63         79 -0.41 -1.46  -1.14    0.16 -2.73   0.78    6/15 -0.15 False  False
+call_POST 10         mkt_vol           高 3123        68         54 -0.75 -2.64  -0.73   -0.77 -1.61  -3.00    1/11 -0.34 False  False
+call_POST 10            size           中 2743       137        192 -0.32 -1.76  -0.18   -0.42 -0.55  -2.06    5/14 -0.40 False  False
+call_POST 10            size           大 4903       128        197 -0.28 -1.43  -0.51   -0.13 -1.34  -0.64    4/13 -0.02 False  False
+call_POST 10            size           小 2052       138        177 -0.43 -2.51  -0.38   -0.48 -1.43  -2.10    4/15 -0.52 False  False
+call_POST 10             mkt          上市 9012       132        200 -0.37 -1.76  -0.70   -0.15 -1.55  -0.94     2/7 -0.21 False  False
+call_POST 10             mkt          上櫃  686       163          1 -0.77 -1.99  -0.77   -1.76 -1.96    NaN    4/12 -0.45 False  False
+call_POST 10             era     2019-22 2941       144          0 -0.52 -1.96  -0.52     NaN -1.96    NaN     1/4 -0.17 False  False
+call_POST 10             era     2023-26 6718         0        200 -0.15 -0.96    NaN   -0.15   NaN  -0.96     1/4 -0.25 False  False
+call_POST 10          prerun           中 3252       134        197 -0.36 -1.70  -0.54   -0.24 -1.45  -0.96    6/14 -0.19 False  False
+call_POST 10          prerun           低 3180       116        190 -0.71 -3.43  -1.06   -0.50 -2.85  -2.13    2/13 -0.54 False   True
+call_POST 10          prerun           高 3253       139        192  0.06  0.24  -0.44    0.42 -1.46   1.19    8/15  0.03 False  False
+call_POST 10           liq50       False 2746       156        186 -0.58 -3.54  -0.67   -0.52 -2.25  -2.93    4/15 -0.46 False   True
+call_POST 10           liq50        True 6952       142        200 -0.26 -1.55  -0.47   -0.11 -1.55  -0.61    4/15 -0.14 False  False
+call_POST 20             ALL         ALL 9532       182        198 -0.84 -2.71  -1.42   -0.30 -2.73  -1.19    3/15 -0.31 False  False
+call_POST 20             ind          光電  492        74        152 -0.94 -1.49  -1.40   -0.71 -1.58  -0.87    3/12 -1.11 False  False
+call_POST 20             ind        內需消費  613        85        132 -1.92 -3.00  -1.04   -2.48 -1.25  -2.98    2/10 -1.15 False  False
+call_POST 20             ind          其他  303        53        112 -0.84 -1.09   0.45   -1.45  0.43  -1.67     1/9 -0.65 False  False
+call_POST 20             ind        其他電子  863       105        175  0.21  0.40  -0.27    0.50 -0.25   0.95    7/11 -0.19 False  False
+call_POST 20             ind         半導體 1570       119        185  0.31  0.43  -0.51    0.84 -0.61   0.83    4/11 -0.16 False  False
+call_POST 20             ind         原物料  986        93        146 -1.29 -2.65  -1.04   -1.45 -1.32  -2.38     1/9 -0.18 False  False
+call_POST 20             ind          機電  795        89        156 -0.68 -1.28  -0.30   -0.90 -0.27  -1.64     2/9 -0.44 False  False
+call_POST 20             ind          營建  268        49        110 -0.57 -0.55  -0.47   -0.62 -0.32  -0.45     4/9 -0.05 False  False
+call_POST 20             ind          生技  473        85        131 -1.76 -1.64  -0.91   -2.32 -0.49  -1.89     2/7 -0.04 False  False
+call_POST 20             ind          航運  286        50        103 -0.75 -1.00  -2.01   -0.14 -1.60  -0.18     3/7 -0.38 False  False
+call_POST 20             ind        通信網路  437        73        137 -0.60 -1.30  -0.95   -0.41 -1.73  -0.64     2/9 -0.83 False  False
+call_POST 20             ind          金融  560        61        139  0.88  1.55   0.06    1.24  0.12   1.71     5/7  0.07 False  False
+call_POST 20             ind       電子零組件 1118       103        171  0.42  0.82  -0.32    0.87 -0.78   1.14    7/14  0.01 False  False
+call_POST 20             ind        電腦週邊  768        89        160  0.34  0.50   1.32   -0.20  1.27  -0.23    6/10 -0.15 False  False
+call_POST 20          call_q          Q1 1747        34         49 -0.89 -2.26  -1.57   -0.41 -3.80  -1.27    2/12 -0.31 False  False
+call_POST 20          call_q          Q2 2396        50         55 -1.04 -1.83  -1.82   -0.34 -2.09  -0.77    5/13 -0.25 False  False
+call_POST 20          call_q          Q3 2392        49         54 -0.64 -0.91  -1.53    0.17 -1.17   0.94    4/12 -0.03 False  False
+call_POST 20          call_q          Q4 2997        54         48 -0.68 -2.18  -0.52   -0.87 -1.08  -1.73    4/14 -0.59 False  False
+call_POST 20           trend  多頭(>MA120) 1800        34         43 -1.55 -1.70  -3.58    0.06 -3.77   0.36     3/9 -0.29 False  False
+call_POST 20           trend  空頭(<MA120) 7732       148        155 -0.65 -2.11  -0.92   -0.40 -1.84  -1.14    4/15 -0.32 False  False
+call_POST 20         mkt_vol           中 3265        51         67 -0.55 -1.46  -0.79   -0.37 -1.05  -1.15    4/13 -0.33 False  False
+call_POST 20         mkt_vol           低 3309        63         79 -0.79 -1.60  -1.75   -0.02 -2.56  -0.06    7/15 -0.37 False  False
+call_POST 20         mkt_vol           高 2958        68         52 -1.16 -2.06  -1.57   -0.63 -1.68  -2.87    1/11 -0.23 False  False
+call_POST 20            size           中 2704       137        190 -0.68 -2.56  -0.47   -0.83 -1.01  -2.79    3/14 -0.71 False  False
+call_POST 20            size           大 4825       128        195 -0.58 -1.41  -1.53    0.05 -2.10   0.12    3/13  0.04 False  False
+call_POST 20            size           小 2003       138        175 -0.96 -3.41  -0.72   -1.16 -1.75  -3.05    3/15 -0.62 False  False
+call_POST 20             mkt          上市 8846       132        198 -0.62 -2.04  -1.09   -0.30 -1.75  -1.19     1/7 -0.28 False  False
+call_POST 20             mkt          上櫃  686       163          1 -1.51 -2.86  -1.53    1.82 -2.91    NaN    3/12 -0.76 False  False
+call_POST 20             era     2019-22 2940       144          0 -1.19 -2.17  -1.19     NaN -2.17    NaN     0/4 -0.39 False  False
+call_POST 20             era     2023-26 6553         0        198 -0.30 -1.19    NaN   -0.30   NaN  -1.19     1/4 -0.27 False  False
+call_POST 20          prerun           中 3248       134        195 -0.47 -1.51  -0.74   -0.29 -1.34  -0.80    5/14 -0.23 False  False
+call_POST 20          prerun           低 3025       116        188 -1.37 -3.71  -2.13   -0.90 -2.80  -3.36    2/13 -0.85 False   True
+call_POST 20          prerun           高 3246       139        190 -0.18 -0.40  -0.95    0.38 -1.69   0.63    6/15  0.10 False  False
+call_POST 20           liq50       False 2690       156        184 -1.14 -3.45  -1.15   -1.12 -2.09  -2.84    4/15 -0.59 False   True
+call_POST 20           liq50        True 6842       142        198 -0.51 -1.33  -1.13   -0.07 -1.66  -0.18    3/15 -0.20 False  False
+ call_PRE  5             ALL         ALL 9744       481        701  0.96  9.38   1.10    0.86  6.05   7.32   14/15  0.79 False  False
+ call_PRE  5             ind          光電  506       120        270  1.09  3.23   1.31    0.99  2.29   2.39    9/12  0.90 False  False
+ call_PRE  5             ind        內需消費  630       142        276  0.57  2.37   0.49    0.61  1.61   1.86     7/8  0.73 False  False
+ call_PRE  5             ind          其他  302        64        180  0.55  1.90   0.69    0.50  1.43   1.41     6/8  0.61 False  False
+ call_PRE  5             ind        其他電子  874       190        367  1.22  5.27   0.96    1.36  2.49   4.71    9/10  1.01 False  False
+ call_PRE  5             ind         半導體 1606       253        468  1.00  4.32   0.75    1.13  2.32   3.67    8/11  0.87 False  False
+ call_PRE  5             ind         原物料 1024       190        369  0.49  2.08   0.54    0.47  1.38   1.58    6/10  0.44 False  False
+ call_PRE  5             ind          機電  803       150        339  0.83  3.50   0.66    0.91  1.57   3.15     7/8  0.86 False  False
+ call_PRE  5             ind          營建  277        66        159  0.45  1.34   0.76    0.33  1.65   0.75     7/8  0.53 False  False
+ call_PRE  5             ind          生技  472       133        211  1.00  3.37   1.75    0.53  3.54   1.51     7/7  1.03 False  False
+ call_PRE  5             ind          航運  300        72        174  1.20  2.12   4.20   -0.04  2.91  -0.12     4/7  0.42 False  False
+ call_PRE  5             ind        通信網路  450       109        221  1.09  3.21   1.66    0.81  3.11   1.89     8/9  0.96 False  False
+ call_PRE  5             ind          金融  580        85        280 -0.12 -0.61  -0.07   -0.14 -0.22  -0.57     4/7 -0.10 False  False
+ call_PRE  5             ind       電子零組件 1146       200        397  1.31  6.30   0.87    1.53  2.80   5.75   13/14  1.32  True  False
+ call_PRE  5             ind        電腦週邊  774       137        334  1.05  3.77   1.02    1.07  2.26   3.07   12/12  0.75 False  False
+ call_PRE  5          call_q          Q1 1732        74        141  0.91  3.87   1.30    0.70  2.65   3.00    9/11  0.50 False  False
+ call_PRE  5          call_q          Q2 2418       120        185  0.99  5.09   1.21    0.85  4.76   3.09   11/13  0.84 False  False
+ call_PRE  5          call_q          Q3 2387       135        194  0.89  4.08   0.84    0.93  1.95   4.31    9/12  0.79 False  False
+ call_PRE  5          call_q          Q4 3207       152        184  1.01  5.98   1.15    0.90  4.28   4.21   12/13  0.92 False  False
+ call_PRE  5            size           中 2787       328        564  0.87  6.28   1.17    0.70  4.27   4.70   12/14  0.85 False  False
+ call_PRE  5            size           大 4854       353        655  0.97  6.77   0.87    1.03  3.35   6.02   10/11  0.75 False  False
+ call_PRE  5            size           小 2103       323        512  0.73  5.07   1.12    0.48  4.66   2.78   12/15  0.81 False  False
+ call_PRE  5          prerun           中 3247       342        586  0.75  5.48   0.98    0.61  4.17   3.70   11/14  0.55 False  False
+ call_PRE  5          prerun           低 3242       302        543  0.51  3.55   0.55    0.48  2.26   2.75   11/13  0.60 False  False
+ call_PRE  5          prerun           高 3245       332        564  1.51  8.42   1.38    1.59  4.66   7.05   14/15  1.22  True  False
+ call_PRE 10             ALL         ALL 9715       481        698  0.96  6.06   1.23    0.78  4.92   3.84   14/15  0.74 False  False
+ call_PRE 10             ind          光電  504       120        268  1.07  2.21   1.34    0.94  1.41   1.71    7/12  0.77 False  False
+ call_PRE 10             ind        內需消費  630       142        276  0.36  0.97   0.85    0.10  1.52   0.22     5/8  0.85 False  False
+ call_PRE 10             ind          其他  302        64        180  0.09  0.23   0.64   -0.10  1.05  -0.20     4/8  0.15 False  False
+ call_PRE 10             ind        其他電子  874       190        366  1.20  3.52   0.64    1.48  1.32   3.35    7/10  0.92 False  False
+ call_PRE 10             ind         半導體 1600       253        466  1.04  2.70   1.12    0.99  1.92   1.98    7/11  0.64 False  False
+ call_PRE 10             ind         原物料 1015       190        367  0.24  0.71   0.79   -0.04  1.17  -0.12    6/10  0.47 False  False
+ call_PRE 10             ind          機電  803       150        339  0.89  2.47   0.33    1.14  0.51   2.66     5/8  0.77 False  False
+ call_PRE 10             ind          營建  276        66        158  0.41  0.61  -0.48    0.78 -0.73   0.88     3/8  0.52 False  False
+ call_PRE 10             ind          生技  470       133        210  0.93  1.90   2.12    0.18  2.44   0.35     4/7  1.21 False  False
+ call_PRE 10             ind          航運  296        72        172  1.40  1.45   5.33   -0.24  2.05  -0.56     5/7  0.59 False  False
+ call_PRE 10             ind        通信網路  449       109        220  1.18  2.70   0.93    1.31  1.31   2.38     8/9  1.02 False  False
+ call_PRE 10             ind          金融  579        85        279 -0.33 -0.94  -0.63   -0.23 -1.73  -0.54     2/7 -0.17 False  False
+ call_PRE 10             ind       電子零組件 1147       200        397  1.32  3.90   0.79    1.59  2.35   3.36   11/14  1.26 False  False
+ call_PRE 10             ind        電腦週邊  770       137        331  1.08  2.47   1.00    1.12  1.62   1.98   10/12  0.77 False  False
+ call_PRE 10          call_q          Q1 1732        74        141  0.69  1.71   0.87    0.59  1.18   1.25    7/11  0.35 False  False
+ call_PRE 10          call_q          Q2 2419       120        185  1.06  3.70   1.48    0.78  4.18   1.99   10/13  0.85 False  False
+ call_PRE 10          call_q          Q3 2386       135        194  1.11  3.46   1.04    1.16  2.11   2.74   11/12  0.81 False  False
+ call_PRE 10          call_q          Q4 3178       152        181  0.92  3.40   1.39    0.52  3.06   1.83   11/13  0.81 False  False
+ call_PRE 10            size           中 2781       328        562  0.79  3.67   1.18    0.56  2.85   2.39   12/14  0.76 False  False
+ call_PRE 10            size           大 4841       353        652  1.10  4.85   1.30    0.99  3.23   3.65    9/11  0.72 False  False
+ call_PRE 10            size           小 2093       323        509  0.61  2.90   1.11    0.30  3.75   1.07   10/15  0.76 False  False
+ call_PRE 10          prerun           中 3241       342        583  0.70  3.84   1.13    0.44  3.52   2.11    9/14  0.54 False  False
+ call_PRE 10          prerun           低 3223       302        540  0.09  0.42   0.45   -0.11  1.43  -0.40    7/13  0.21 False  False
+ call_PRE 10          prerun           高 3241       332        562  1.95  7.10   1.65    2.12  3.92   5.94   13/15  1.44  True  False

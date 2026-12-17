@@ -1,0 +1,21 @@
+D:\DataFlow\tools\signal_deepdive\portfolio.py:15: FutureWarning: The default fill_method='pad' in DataFrame.pct_change is deprecated and will be removed in a future version. Either fill in any non-leading NA values prior to calling pct_change or specify 'fill_method=None' to not fill NA values.
+  ret = px.pivot(index='d', columns='code', values='c').pct_change().clip(-0.5, 0.5)
+D:\DataFlow\tools\signal_deepdive\portfolio.py:65: RuntimeWarning: invalid value encountered in scalar divide
+  t = mo.mean() / (mo.std() / np.sqrt(len(mo)))
+corporate-action days applied 20240 | unexplained split-like gaps neutralised 52
+外資+投信 連3日, 持有20日（現行推播口徑） done
+外資+投信 連3日, 持有60日 done
+外資+投信 連3日, 60日, 只在多頭且非高波動時進場 done
+外資+投信 連3日, 60日, 多頭非高波動 + 排除小型 done
+突破60日高+爆量, 持有10日（現行推播口徑） done
+突破60日高+爆量, 10日, 多頭非高波動 + 排除小型 done
+投信5日買超前5%, 60日, 多頭非高波動 + 排除小型 done
+                        label   ann  vs_tri_yr  t_vs_tri  beta  maxdd yrs_beat  oos_ann  turnover_yr
+                 加權報酬指數 (TRI) 0.173      0.000       NaN 1.000 -0.286     0/12    0.323          NaN
+     外資+投信 連3日, 持有20日（現行推播口徑） 0.112     -0.049    -1.792 0.879 -0.322     2/12    0.300       22.739
+             外資+投信 連3日, 持有60日 0.172      0.001     0.054 0.924 -0.335     7/12    0.337        7.613
+ 外資+投信 連3日, 60日, 只在多頭且非高波動時進場 0.165     -0.005    -0.352 1.001 -0.322     6/12    0.335        4.129
+外資+投信 連3日, 60日, 多頭非高波動 + 排除小型 0.175      0.004     0.276 1.013 -0.330     6/12    0.355        4.076
+     突破60日高+爆量, 持有10日（現行推播口徑） 0.071     -0.074    -1.374 0.898 -0.478     4/12    0.143       45.257
+突破60日高+爆量, 10日, 多頭非高波動 + 排除小型 0.153     -0.008    -0.228 1.016 -0.353     5/12    0.284       24.569
+投信5日買超前5%, 60日, 多頭非高波動 + 排除小型 0.158     -0.010    -0.539 1.011 -0.333     5/12    0.305        3.808

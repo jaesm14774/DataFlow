@@ -1137,21 +1137,6 @@ class StockBrokerInOutTWSECollectProcess(StockCollectLogic):
         except Exception:
             return None
 
-    def _archive_captcha(self,image_bytes,predicted,accepted,confidence=None):
-        """
-        留存驗證碼圖片，之後可用來重新訓練 / 評估 CNN：
-        accepted/ 網站接受了這個答案，所以檔名的預測值＝正確標籤（可直接當訓練資料）；
-        rejected/ 答案被拒絕，標籤未知（可能是答錯，也可能是被限流），需人工標註才能用。
-        """
-        try:
-            folder=os.path.join(os.path.dirname(img_path),'captcha_dataset','accepted' if accepted else 'rejected')
-            os.makedirs(folder,exist_ok=True)
-            tag='' if confidence is None else f'_c{confidence:.2f}'
-            with open(os.path.join(folder,f'{predicted}{tag}_{int(time.time()*1000)}.jpg'),'wb') as f:
-                f.write(image_bytes)
-        except Exception as e:
-            print(f'[券商進出-證交所] 驗證碼圖片留存失敗（忽略）| {type(e).__name__}: {e}')
-
     def _geo_broker_twse_with_session(self, session, code):
         #去證交所下載驗證碼（網站會有約 6 成的機率對驗證碼圖回 404 錯誤頁，所以要換一組新的重抓，沒抓到圖就不送出辨識）
         soup=None
@@ -1222,7 +1207,6 @@ class StockBrokerInOutTWSECollectProcess(StockCollectLogic):
         if is_bsr_menu_rejected(resp.text) or 'bsContent.aspx' not in resp.text:
             # 答案被接受時，回應頁會多出「下載 xxxx CSV」連結（含 bsContent.aspx）；答錯時回的是空白頁
             print(f'[券商進出-證交所][答案被拒絕] 代號={code} | 預測={predict_captcha!r}{conf_text} | 回應頁沒有下載連結（驗證碼答錯）')
-            self._archive_captcha(image_bytes,predict_captcha,False,confidence)
             return BSR_CAPTCHA_FAILED
         #呼叫 html格式的網頁表（v=Display 才是含交易日期與明細表的 HTML；不帶參數或 v=t 現在回的是 CSV）
         a=session.get('https://bsr.twse.com.tw/bshtm/bsContent.aspx?v=Display',timeout=60,verify=False)
@@ -1245,7 +1229,6 @@ class StockBrokerInOutTWSECollectProcess(StockCollectLogic):
 
         # 走到這裡表示網站接受了這個答案，預測值就是正確標籤
         print(f'[券商進出-證交所][答案通過] 代號={code} | 預測={predict_captcha!r}{conf_text}')
-        self._archive_captcha(image_bytes,predict_captcha,True,confidence)
         try:
             T=self.parse_and_clean_table(soup,code=code)
         except Exception as e:

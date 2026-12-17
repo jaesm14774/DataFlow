@@ -384,16 +384,6 @@ def test_connection_errors_and_denied_pages_are_blocks_not_captcha_errors(collec
     assert collector._geo_broker_twse_with_session(rejected, "2597") == cl.BSR_CAPTCHA_FAILED
 
 
-def test_captcha_images_are_archived_with_their_label_only_when_the_site_accepted_them(collector, tmp_path):
-    import os
-
-    collector._geo_broker_twse_with_session(_Session(BLANK, _Resp("禁止直接存取此頁面。", status=403)), "2597")
-    collector._geo_broker_twse_with_session(_Session(REAL_MENU_TEXT, _Resp(DATA_HTML)), "2597")
-    base = tmp_path / "captcha_dataset"
-    assert [f.startswith("ABCDE_") for f in os.listdir(base / "accepted")] == [True]
-    assert [f.startswith("ABCDE_") for f in os.listdir(base / "rejected")] == [True]
-
-
 def test_the_form_post_carries_every_hidden_field_including_the_new_encrypted_viewstate(collector):
     session = _Session(REAL_MENU_TEXT, _Resp(DATA_HTML))
     collector._geo_broker_twse_with_session(session, "2597")

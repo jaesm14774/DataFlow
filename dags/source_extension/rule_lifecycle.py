@@ -7,6 +7,12 @@ cannot flip it:
 * evidence unit is the signal *date* (mean excess return of that day's hits over the
   same-day liquid-universe mean), scored with Newey-West t, Benjamini-Hochberg across the
   fixed pre-registered family (rules x holding periods), after a 0.6% round-trip cost;
+* a version registered after looking at history (``Rule.oos_from``) is gated only on
+  signal dates from its registration on and is tested in its own family, so it never
+  changes the original rules' gate. Because that family can be a single cell and long
+  holding periods overlap, it also needs at least ``FORWARD_DATES_PER_HORIZON`` x horizon
+  post-registration dates (480 for 60 sessions, about two and a half years) and a
+  Newey-West t of at least ``MIN_FORWARD_T``;
 * ``candidate``  - tracked in shadow only, never pushed;
 * ``active``     - pushed. Promotion needs the full gate; a rule is demoted only when its
   long-window excess *after cost* is negative AND it has spent the minimum time in its
@@ -27,7 +33,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .signal_rules import HORIZONS, ROUND_TRIP_COST_PCT, RULES, Panel
+from .signal_rules import ROUND_TRIP_COST_PCT, RULES, RULES_BY_ID, Panel
 
 SPLIT_DATE = pd.Timestamp("2023-01-01")  # fixed: the untouched window keeps growing with live data
 MIN_NAMES_PER_DATE = 3
@@ -38,6 +44,13 @@ MIN_STATUS_DAYS = 90
 MIN_NEW_DATES_FOR_DEMOTION = 60  # new signal dates (about one quarter) since the last status change
 REFERENCE_WINDOW_DATES = 63
 MIN_DATES_FOR_YEAR = 20
+MIN_FORWARD_OOS_DATES = 120  # floor for short holding periods
+FORWARD_DATES_PER_HORIZON = 8  # overlapping windows: require about 8 independent holding periods
+MIN_FORWARD_T = 2.0
+
+
+def min_forward_dates(horizon: int) -> int:
+    return max(MIN_FORWARD_OOS_DATES, FORWARD_DATES_PER_HORIZON * int(horizon))
 
 CANDIDATE, ACTIVE, SUSPENDED = "candidate", "active", "suspended"
 STATUSES = (CANDIDATE, ACTIVE, SUSPENDED)
@@ -96,7 +109,8 @@ def daily_excess_table(panel: Panel, *, rule_ids: list[str] | None = None) -> pd
     wanted = rule_ids or [rule.id for rule in RULES]
     parts: list[pd.DataFrame] = []
     cost = ROUND_TRIP_COST_PCT
-    for horizon in HORIZONS:
+    horizons = sorted({h for rule_id in wanted for h in RULES_BY_ID[rule_id].horizons})
+    for horizon in horizons:
         forward = panel.forward[horizon]
         valid_universe = panel.liquid & forward.notna()
         base = forward.where(panel.liquid).mean(axis=1)  # mean, not median: skewed returns bias a median test
@@ -105,6 +119,8 @@ def daily_excess_table(panel: Panel, *, rule_ids: list[str] | None = None) -> pd
         base_win = ((excess > cost) & valid_universe).sum(axis=1)
         keep = base_n > 0
         for rule_id in wanted:
+            if horizon not in RULES_BY_ID[rule_id].horizons:
+                continue
             hit = panel.signals[rule_id] & forward.notna()
             n = hit.sum(axis=1)
             frame = pd.DataFrame({
@@ -155,9 +171,11 @@ def summarize(daily: pd.DataFrame, split_date: pd.Timestamp = SPLIT_DATE) -> pd.
     rows = []
     for (rule_id, horizon), group in daily.groupby(["rule_id", "horizon"], sort=False):
         group = group.sort_values("signal_date")
+        rule = RULES_BY_ID.get(rule_id)
+        split = pd.Timestamp(rule.oos_from) if rule is not None and rule.oos_from else split_date
         for label, window in (
-            ("IS", group[group["signal_date"] < split_date]),
-            ("OOS", group[group["signal_date"] >= split_date]),
+            ("IS", group[group["signal_date"] < split]),
+            ("OOS", group[group["signal_date"] >= split]),
         ):
             rows.append({"signal": rule_id, "horizon": int(horizon), "window": label, **_window_stats(window, int(horizon))})
     return pd.DataFrame(rows)
@@ -171,15 +189,29 @@ def verdicts(summary: pd.DataFrame, *, alpha: float = FAMILY_ALPHA) -> pd.DataFr
     oos["p"] = oos["t_nw"].map(p_from_t)
     oos = oos.set_index(["signal", "horizon"])
     oos["p_one"] = np.where(oos["t_nw"] > 0, oos["p"] / 2, 1.0)  # only positive edges count as discoveries
-    # the family is fixed (every rule x horizon); a missing cell counts as a non-discovery
-    family = pd.MultiIndex.from_product([[rule.id for rule in RULES], HORIZONS], names=["signal", "horizon"])
-    family_p = oos["p_one"].reindex(family.union(oos.index), fill_value=1.0)
-    oos["bh_pass"] = bh_flags(family_p, alpha).reindex(oos.index)
+    # each family is fixed (its rules x their own horizons); a missing cell counts as a non-discovery
+    oos["bh_pass"] = False
+    for name in dict.fromkeys(rule.family for rule in RULES):
+        cells = [(rule.id, h) for rule in RULES if rule.family == name for h in rule.horizons]
+        family = pd.MultiIndex.from_tuples(cells, names=["signal", "horizon"])
+        present = oos.index[oos.index.isin(family)]
+        family_p = oos.loc[present, "p_one"].reindex(family, fill_value=1.0)
+        oos.loc[present, "bh_pass"] = bh_flags(family_p, alpha).reindex(present).to_numpy()
+    oos["bh_pass"] = oos["bh_pass"].astype(bool)
     oos["is_mean"] = ins["mean_excess_pct"].reindex(oos.index)
     oos["is_t"] = ins["t_nw"].reindex(oos.index)
+    forward_only = pd.Series(
+        [bool(RULES_BY_ID[s].oos_from) if s in RULES_BY_ID else False for s in oos.index.get_level_values("signal")],
+        index=oos.index,
+    )
+    required = pd.Series(
+        [min_forward_dates(h) for h in oos.index.get_level_values("horizon")], index=oos.index
+    )
+    enough_dates = ~forward_only | ((oos["dates"] >= required) & (oos["t_nw"] >= MIN_FORWARD_T))
     oos["passes"] = (
         oos["bh_pass"] & (oos["mean_excess_after_cost_pct"] > 0) & (oos["is_mean"] > 0)
         & (oos["stock_win_rate_after_cost"] >= oos["base_win_rate_after_cost"] + WIN_RATE_EDGE)
+        & enough_dates
     )
     return oos.reset_index()
 

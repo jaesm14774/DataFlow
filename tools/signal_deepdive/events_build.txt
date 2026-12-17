@@ -1,0 +1,6 @@
+corporate-action days applied 20240 | unexplained split-like gaps neutralised 52
+event    kind           
+buyback  NaN                 998
+call     POST(推播後)          9854
+         PRE(會前5日,推播做不到)    9757
+dtype: int64

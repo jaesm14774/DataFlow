@@ -20,6 +20,7 @@ from typing import Any
 import pandas as pd
 
 from . import flow_context as flow
+from . import signal_rules
 from .rule_lifecycle import ACTIVE, STATUS_LABELS
 
 REGISTRY_PATH = Path(__file__).with_name("validated_signals.json")
@@ -128,8 +129,11 @@ def long_term_summary(rule: dict[str, Any]) -> str:
     evidence = rule.get("evidence") or {}
     if not evidence.get("oos_dates"):
         return "長期證據還在累積中。"
+    definition = signal_rules.RULES_BY_ID.get(rule.get("id"))
+    oos_from = definition.oos_from if definition is not None else None
+    scope = f"{oos_from} 登記後的新資料（" if oos_from else "全部歷史（2023 年後為沒調整過的樣本外，"
     text = (
-        f"持有 {evidence.get('horizon', rule['horizon_sessions'])} 個交易日，全部歷史（2023 年後為沒調整過的樣本外，"
+        f"持有 {evidence.get('horizon', rule['horizon_sessions'])} 個交易日，{scope}"
         f"{evidence['oos_dates']} 個訊號日）平均比同期全市場多 {evidence['mean_excess_pct']:+.2f}%，"
         f"扣掉交易成本後約 {evidence['mean_excess_after_cost_pct']:+.2f}%；"
         f"賺過成本的比例 {evidence['win_rate_pct']:.0f}%（隨機挑一檔 {evidence['base_win_rate_pct']:.0f}%）"

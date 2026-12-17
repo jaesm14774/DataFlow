@@ -261,7 +261,9 @@ def parse_board_threads(html: str, board_id: str) -> tuple[list[ThreadIndexEntry
     page_numbers = [1]
     for anchor in soup.select('a[href*="page="]'):
         query = parse_qs(urlsplit(anchor.get("href", "")).query)
-        if query.get("bsn") != [str(board_id)]:
+        # Rows also link to pages inside each thread (C.php?...&snA=...&page=N);
+        # only board-listing links count toward the board's last page.
+        if query.get("bsn") != [str(board_id)] or "snA" in query:
             continue
         page = query.get("page", [None])[0]
         if page and page.isdigit():
@@ -269,13 +271,23 @@ def parse_board_threads(html: str, board_id: str) -> tuple[list[ThreadIndexEntry
     last_page = max(page_numbers)
 
     entries = {}
-    for row in soup.select(".b-list__row"):
-        article_anchor = row.select_one("a.b-list__main__title[href*='snA=']")
-        if not article_anchor:
+    rows = soup.select(".b-list__row")
+    linked_rows = 0
+    for row in rows:
+        # Plain rows: <a class="b-list__main__title" href=...>. Thumbnail rows
+        # (b-imglist-item): <p class="b-list__main__title"> inside a wrapping
+        # <a href=...>, whose text also holds badges and the brief.
+        title_node = row.select_one(".b-list__main__title")
+        if not title_node:
             continue
-        article_url = _safe_site_url(article_anchor.get("href", ""))
+        link = title_node if title_node.name == "a" else title_node.find_parent("a")
+        href = link.get("href", "") if link else ""
+        if "snA=" not in href:
+            continue
+        linked_rows += 1
+        article_url = _safe_site_url(href)
         match = THREAD_ID_RE.search(article_url or "")
-        title = _normal_text(article_anchor)
+        title = _normal_text(title_node)
         if not article_url or not match or not title:
             continue
         tag_text = _normal_text(row.select_one(".b-list__summary__sort"))
@@ -288,6 +300,12 @@ def parse_board_threads(html: str, board_id: str) -> tuple[list[ThreadIndexEntry
             title=title,
             article_type="guide" if any(t in tags for t in ("攻略", "教學", "玩法", "機制")) else "experience",
             tags=tags,
+        )
+    if rows and not linked_rows:
+        # Markup drift used to drop every row silently while runs still
+        # reported success; fail loudly instead.
+        raise ValueError(
+            f"board {board_id}: {len(rows)} listing rows but no thread title link found"
         )
     return list(entries.values()), last_page
 

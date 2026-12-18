@@ -20,7 +20,9 @@ from game.knowledge_ingest import ensure_schema_and_catalog, ingest_authorized_p
     default_args={
         "owner": "jaesm14774",
         **airflow_failure_callbacks(),
-        "retries": 0,
+        # One retry so a run killed by a host sleep/restart (zombie task) is
+        # re-run instead of alerting; the collector is idempotent per run id.
+        "retries": 1,
         "retry_delay": pendulum.duration(minutes=2),
         "execution_timeout": pendulum.duration(minutes=20),
     },

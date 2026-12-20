@@ -19,6 +19,7 @@ from typing import Any
 
 import pandas as pd
 
+from . import digest_context
 from . import flow_context as flow
 from . import signal_rules
 from .rule_lifecycle import ACTIVE, STATUS_LABELS
@@ -160,17 +161,21 @@ def build_validated_digest(
     transitions: list[dict[str, Any]] | None = None,
     evidence_as_of: dt.date | str | None = None,
     flow_context: dict[str, Any] | None = None,
+    market_regime: dict[str, Any] | None = None,
+    risk_context: dict[str, list[str]] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """After-close digest: market snapshot + hits of the rules that are currently active.
 
     ``flow_context`` (see ``flow_context.build_flow_context``) adds institution / broker
-    sub-lines under each shown stock. It is annotation only and is dropped first when the
-    digest has to shrink to fit a Discord request.
+    sub-lines under each shown stock, ``market_regime`` enriches the market snapshot with
+    index trend/vol/TAIFEX sentiment, and ``risk_context`` attaches regulatory/avoid flags.
+    All are annotation only and never alter rule hit definitions.
     """
 
     names = names or {}
     flow_codes = (flow_context or {}).get("codes") or {}
     flow_error = (flow_context or {}).get("error")
+    risk_codes = risk_context or {}
     transitions = transitions or []
     label_of = {rule["id"]: rule["label"] for rule in states}
     active = active_rules(states)
@@ -190,12 +195,15 @@ def build_validated_digest(
         annotated: set[str] = set()
         breadth = detection.get("breadth") or {}
         if status == "ok" and breadth.get("stocks"):
+            market_lines = [
+                f"流動性足夠的上市櫃股票 {breadth['stocks']} 檔：上漲 {breadth['up']} 檔、"
+                f"下跌 {breadth['down']} 檔，中位數漲跌 {_pct(breadth.get('median_return_pct'))}。"
+            ]
+            if not compact:
+                market_lines.extend(digest_context.format_market_regime_lines(market_regime))
             embeds.append({
                 "title": "今天市場",
-                "description": (
-                    f"流動性足夠的上市櫃股票 {breadth['stocks']} 檔：上漲 {breadth['up']} 檔、"
-                    f"下跌 {breadth['down']} 檔，中位數漲跌 {_pct(breadth.get('median_return_pct'))}。"
-                ),
+                "description": "\n".join(market_lines),
                 "color": 0x34495E,
             })
         if status != "ok":
@@ -227,6 +235,11 @@ def build_validated_digest(
                         f"｜今日 {_pct(row['day_return_pct'])}{_format_metric(rule, row['metric'])}"
                     )
                     sub_lines = flow.context_lines(flow_codes.get(row["code"]), detail)
+                    risk_line = digest_context.risk_subline(risk_codes.get(row["code"]))
+                    if risk_line and detail != "none":
+                        sub_lines = [risk_line, *sub_lines]
+                    elif risk_line and not flow_codes:
+                        sub_lines = [risk_line]
                     if sub_lines and row["code"] in annotated:
                         sub_lines = [flow.SAME_AS_ABOVE]  # the same stock under another rule: say it once
                     elif sub_lines:

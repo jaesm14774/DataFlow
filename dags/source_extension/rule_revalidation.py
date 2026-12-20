@@ -8,6 +8,7 @@ only supplies definitions-side configuration and seed statuses.
 from __future__ import annotations
 
 import datetime as dt
+import inspect
 import json
 import logging
 from typing import Any
@@ -98,20 +99,85 @@ def latest_stored_date(cursor) -> dt.date | None:
     return min(dates) if dates else None
 
 
-def daily_rows_for_range(
-    stock_cursor, start: dt.date, end: dt.date, today: dt.date, rule_ids: list[str] | None = None,
+def fetch_corp_actions(
+    ledger_cursor, start: dt.date, end: dt.date,
 ) -> pd.DataFrame:
-    """Date-level rows for signal dates in [start, end], from a window with enough history and future."""
+    """Load official ex-right and capital-reduction adjustment factors from source_records."""
+    if ledger_cursor is None:
+        return pd.DataFrame(columns=["date", "code", "adj_factor"])
+    try:
+        ledger_cursor.execute(
+            """
+            SELECT effective_date, entity_id, metric_value
+            FROM source_records
+            WHERE event_type IN ('corporate_action_exright', 'corporate_action_capital_reduction')
+              AND quality_status = 'ok'
+              AND effective_date BETWEEN %s AND %s
+              AND metric_value IS NOT NULL
+            """,
+            (start, end),
+        )
+        rows = ledger_cursor.fetchall()
+    except Exception:
+        return pd.DataFrame(columns=["date", "code", "adj_factor"])
+    if not rows:
+        return pd.DataFrame(columns=["date", "code", "adj_factor"])
+    frame = pd.DataFrame(rows, columns=["date", "code", "adj_factor"])
+    frame["adj_factor"] = pd.to_numeric(frame["adj_factor"], errors="coerce")
+    return frame
+
+
+def daily_rows_for_range(
+    stock_cursor,
+    start: dt.date,
+    end: dt.date,
+    today: dt.date,
+    rule_ids: list[str] | None = None,
+    *,
+    ledger_cursor=None,
+) -> pd.DataFrame:
+    """Date-level rows for signal dates in [start, end], from a window with enough history and future.
+
+    Revalidation unions archived delisted ``delete_*`` tables so historical evaluation is
+    survivorship-free, applies official corporate-action total-return adjustments when
+    recorded, and excludes unbuyable t+1 locked limit-up entries.
+    """
 
     data_end = min(end + dt.timedelta(days=FORWARD_PADDING_DAYS), today)
-    span = (data_end - (start - dt.timedelta(days=INPUT_LOOKBACK_DAYS))).days
-    inputs = rule_detection.fetch_inputs(stock_cursor, data_end, calendar_days=span)
+    data_start = start - dt.timedelta(days=INPUT_LOOKBACK_DAYS)
+    span = (data_end - data_start).days
+    inputs = rule_detection.fetch_inputs(
+        stock_cursor, data_end, calendar_days=span, include_delisted=True,
+    )
     if inputs["price"].empty:
         return pd.DataFrame(columns=rule_lifecycle.DAILY_COLUMNS)
-    panel = signal_rules.compute_panel(inputs["price"], inputs["inst"], inputs["margin"], inputs["tdcc"])
+    corp_actions = fetch_corp_actions(ledger_cursor, data_start, data_end)
+    panel = signal_rules.compute_panel(
+        inputs["price"],
+        inputs["inst"],
+        inputs["margin"],
+        inputs["tdcc"],
+        corp_actions=corp_actions if not corp_actions.empty else None,
+        exclude_locked_limit_up=True,
+    )
     daily = rule_lifecycle.daily_excess_table(panel, rule_ids=rule_ids)
     mask = (daily["signal_date"] >= pd.Timestamp(start)) & (daily["signal_date"] <= pd.Timestamp(end))
     return daily[mask]
+
+
+def _compute_daily_rows(
+    stock_cursor,
+    start: dt.date,
+    end: dt.date,
+    today: dt.date,
+    rule_ids: list[str] | None,
+    ledger_cursor,
+) -> pd.DataFrame:
+    if "ledger_cursor" in inspect.signature(daily_rows_for_range).parameters:
+        return daily_rows_for_range(
+            stock_cursor, start, end, today, rule_ids, ledger_cursor=ledger_cursor,
+        )
+    return daily_rows_for_range(stock_cursor, start, end, today, rule_ids)
 
 
 def refresh_daily(ledger_cursor, stock_cursor, today: dt.date, rebuild: bool = False) -> dict[str, int]:
@@ -126,7 +192,10 @@ def refresh_daily(ledger_cursor, stock_cursor, today: dt.date, rebuild: bool = F
         start = BACKFILL_START
         while start <= today:
             end = min(start + dt.timedelta(days=BACKFILL_CHUNK_DAYS - 1), today)
-            count += store_daily(ledger_cursor, daily_rows_for_range(stock_cursor, start, end, today, rule_ids))
+            count += store_daily(
+                ledger_cursor,
+                _compute_daily_rows(stock_cursor, start, end, today, rule_ids, ledger_cursor),
+            )
             start = end + dt.timedelta(days=1)
         return count
 
@@ -145,7 +214,14 @@ def refresh_daily(ledger_cursor, stock_cursor, today: dt.date, rebuild: bool = F
     # recompute a trailing window: rows built while a feed was only partly landed get corrected
     stored += store_daily(
         ledger_cursor,
-        daily_rows_for_range(stock_cursor, last - dt.timedelta(days=RECOMPUTE_TRAILING_DAYS), today, today),
+        _compute_daily_rows(
+            stock_cursor,
+            last - dt.timedelta(days=RECOMPUTE_TRAILING_DAYS),
+            today,
+            today,
+            None,
+            ledger_cursor,
+        ),
     )
     return {"stored": stored, "seeded": 0, "backfilled": missing}
 

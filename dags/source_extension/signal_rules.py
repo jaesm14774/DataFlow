@@ -141,6 +141,69 @@ def _wide(frame: pd.DataFrame | None, column: str, sessions: pd.Index, columns: 
     return data.pivot(index="date", columns="code", values=column).reindex(index=sessions, columns=columns)
 
 
+def build_adjusted_close(
+    close: pd.DataFrame,
+    corp_actions: pd.DataFrame | None,
+) -> pd.DataFrame:
+    """Backward-adjust close prices using ex-right / capital-reduction factors.
+
+    For each corporate action (date=tau, code, adj_factor = ref_price / prev_close),
+    prices strictly before tau are multiplied by adj_factor so cumulative returns across
+    ex-dividend / split / capital-reduction dates equal total returns.
+    """
+    if corp_actions is None or corp_actions.empty or close.empty:
+        return close
+    ca = corp_actions.copy()
+    ca["date"] = pd.to_datetime(ca["date"], errors="coerce")
+    ca["code"] = ca["code"].astype(str).str.strip()
+    ca["adj_factor"] = pd.to_numeric(ca["adj_factor"], errors="coerce")
+    ca = ca[
+        ca["date"].notna()
+        & ca["adj_factor"].notna()
+        & (ca["adj_factor"] > 0.05)
+        & (ca["adj_factor"] < 20.0)
+    ]
+    if ca.empty:
+        return close
+
+    sessions = close.index
+    columns = close.columns
+    ca = ca[ca["code"].isin(columns)]
+    if ca.empty:
+        return close
+
+    # Combine multiple same-day actions multiplicatively per (date, code)
+    grouped = ca.groupby(["date", "code"])["adj_factor"].prod().unstack("code")
+    # Map each action date to the first trading session >= action date
+    mapped = pd.DataFrame(1.0, index=sessions, columns=columns)
+    for action_date, row in grouped.iterrows():
+        pos = int(sessions.searchsorted(action_date, side="left"))
+        if 0 < pos < len(sessions):
+            valid = row.dropna()
+            if not valid.empty:
+                mapped.loc[sessions[pos], valid.index] = (
+                    mapped.loc[sessions[pos], valid.index].values * valid.values
+                )
+    # Cumulative backward multiplier: factor applied to day t is product of all actions at tau > t
+    cum_from_right = mapped.iloc[::-1].cumprod().iloc[::-1]
+    multiplier = cum_from_right.shift(-1, fill_value=1.0)
+    return close * multiplier
+
+
+def locked_limit_up_mask(
+    close: pd.DataFrame,
+    high: pd.DataFrame | None,
+    low: pd.DataFrame | None,
+    threshold: float = 0.095,
+) -> pd.DataFrame:
+    """Identify sessions where a stock opened and stayed locked at limit-up (unbuyable)."""
+    if high is None or low is None or high.empty or low.empty:
+        return pd.DataFrame(False, index=close.index, columns=close.columns)
+    day_ret = close / close.shift(1) - 1.0
+    zero_range = (high > 0) & (low > 0) & ((high - low).abs() <= 1e-6)
+    return (zero_range & (day_ret >= threshold)).fillna(False)
+
+
 def compute_panel(
     price: pd.DataFrame,
     inst: pd.DataFrame | None = None,
@@ -150,6 +213,8 @@ def compute_panel(
     margin_lag: int | None = None,
     tdcc_lag: int | None = None,
     with_forward: bool = True,
+    corp_actions: pd.DataFrame | None = None,
+    exclude_locked_limit_up: bool = False,
 ) -> Panel:
     """Build every rule's boolean signal panel (attributed to its availability date)."""
 
@@ -237,9 +302,18 @@ def compute_panel(
         metrics[alias] = metrics[source]
     forward: dict[int, pd.DataFrame] = {}
     if with_forward:
-        entry = close.shift(-1)
+        ret_close = build_adjusted_close(close, corp_actions)
+        entry = ret_close.shift(-1)
+        unbuyable = None
+        if exclude_locked_limit_up and "high" in price.columns and "low" in price.columns:
+            high = p["high"].unstack("code").reindex(sessions)
+            low = p["low"].unstack("code").reindex(sessions)
+            unbuyable = locked_limit_up_mask(close, high, low).shift(-1, fill_value=False)
         for horizon in ALL_HORIZONS:
-            forward[horizon] = ((close.shift(-1 - horizon) / entry - 1).clip(-RET_CLIP, RET_CLIP)) * 100.0
+            fwd = ((ret_close.shift(-1 - horizon) / entry - 1).clip(-RET_CLIP, RET_CLIP)) * 100.0
+            if unbuyable is not None:
+                fwd = fwd.mask(unbuyable)
+            forward[horizon] = fwd
     return Panel(sessions, close, liquid, signals, metrics, forward)
 
 

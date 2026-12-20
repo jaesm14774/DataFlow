@@ -24,7 +24,7 @@ from source_extension.coerce import finite_float as _number
 from source_extension.backtest_diagnostics import summarize_daily_backtest
 from source_extension.equity_order_flow import load_equity_order_flow
 from source_extension import (
-    flow_context, research_signals, rule_detection, rule_revalidation, validated_signals, validated_tracking,
+    digest_context, flow_context, research_signals, rule_detection, rule_revalidation, validated_signals, validated_tracking,
 )
 from source_extension.outcome_lifecycle import (
     FOLLOWUP_HORIZONS,
@@ -8586,7 +8586,10 @@ def _send_capture_failure_notice(payload: dict[str, Any], notifier: DiscordNotif
 
 
 def _build_validated_daily_digest(
-    as_of_date: dt.date | None, ledger_cursor=None, ledger_connection=None,
+    as_of_date: dt.date | None,
+    ledger_cursor=None,
+    ledger_connection=None,
+    daily_run: dict[str, Any] | None = None,
 ) -> tuple[str, list[dict[str, Any]], str, str]:
     """Plain-language digest of the rules that currently have long-term evidence.
 
@@ -8602,6 +8605,8 @@ def _build_validated_daily_digest(
         raise RuntimeError("daily digest needs an as-of date")
     stock_conn = stock_cursor = stock_engine = None
     tracking_embeds: list[dict[str, Any]] = []
+    market_regime: dict[str, Any] = {}
+    risk_context: dict[str, list[str]] = {}
     try:
         stock_conn, stock_cursor, stock_engine = _open_stock_connection()
         states = rule_revalidation.load_rule_states(ledger_cursor, registry)
@@ -8611,6 +8616,19 @@ def _build_validated_daily_digest(
         names = validated_signals.fetch_names(stock_cursor, as_of_date)
         # Annotation only (never changes hits or ranking); it cannot raise.
         flow = flow_context.build_flow_context(stock_cursor, inputs, states, detection, as_of_date)
+        market_regime = digest_context.build_market_regime(
+            ledger_cursor, stock_cursor, as_of_date, daily_run=daily_run,
+        )
+        shown_codes = [
+            hit["code"]
+            for state in validated_signals.active_rules(states)
+            for hit in (detection.get("rules", {}).get(state["id"], {}).get("hits") or [])[
+                : int(state["params"]["max_names_shown"])
+            ]
+        ]
+        risk_context = digest_context.build_stock_risk_context(
+            ledger_cursor, stock_cursor, shown_codes, as_of_date,
+        )
         if ledger_cursor is not None and ledger_connection is not None:
             tracking_embeds = _update_validated_tracking(
                 ledger_cursor, ledger_connection, stock_cursor,
@@ -8634,6 +8652,8 @@ def _build_validated_daily_digest(
         transitions=rule_revalidation.recent_transitions(ledger_cursor, as_of_date),
         evidence_as_of=max(evaluated) if evaluated else None,
         flow_context=flow,
+        market_regime=market_regime,
+        risk_context=risk_context,
     )
     return message, embeds, str(detection.get("status")), str(registry.get("version"))
 
@@ -8985,7 +9005,9 @@ def notify_market_signal_snapshot() -> dict[str, Any]:
                 )
             if VALIDATED_DIGEST_MODE:
                 message, embeds, digest_status, digest_version = (
-                    _build_validated_daily_digest(as_of_date, cursor, connection)
+                    _build_validated_daily_digest(
+                        as_of_date, cursor, connection, daily_run=daily_run,
+                    )
                 )
                 candidate_hashes_by_embed = {}
                 if digest_status != "ok":

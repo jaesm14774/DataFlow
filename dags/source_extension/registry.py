@@ -138,7 +138,7 @@ SOURCE_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "approval_status": "approved",
         "enabled": 1,
         "required_credential": None,
-        "schedule_hint": "intraday",
+        "schedule_hint": "daily",
         "config": {
             "kind": "revenue",
             "market": "TWSE",
@@ -171,7 +171,7 @@ SOURCE_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "approval_status": "approved",
         "enabled": 1,
         "required_credential": None,
-        "schedule_hint": "intraday",
+        "schedule_hint": "daily",
         "config": {
             "kind": "revenue",
             "market": "TPEx",
@@ -584,11 +584,18 @@ def _quarterly_financial_source_definitions() -> tuple[dict[str, Any], ...]:
 
     balance_sheet_sources = (
         *(("TWSE", sector) for sector in ("basi", "bd", "ci", "fh", "ins", "mim")),
-        *(("TPEx", sector) for sector in ("bd", "ci")),
+        *(("TPEx", sector) for sector in ("basi", "bd", "ci", "fh")),
     )
     for market, sector in balance_sheet_sources:
         source_key = f"{market.lower()}_balance_sheet_{sector}"
         adapter_key, endpoint_url = SOURCE_CONTRACTS[source_key]
+        cfg = {
+            "kind": "quarterly_balance_sheet",
+            "market": market,
+            "industry_type": sector,
+        }
+        if market == "TPEx" and sector in ("basi", "fh"):
+            cfg["empty_result_is_valid"] = True
         definitions.append(
             {
                 "source_key": source_key,
@@ -608,11 +615,7 @@ def _quarterly_financial_source_definitions() -> tuple[dict[str, Any], ...]:
                 "enabled": 1,
                 "required_credential": None,
                 "schedule_hint": "daily",
-                "config": {
-                    "kind": "quarterly_balance_sheet",
-                    "market": market,
-                    "industry_type": sector,
-                },
+                "config": cfg,
                 "fields": common_period_fields
                 + (
                     ("__total_assets", "total_assets_thousand_twd", "decimal", "資產總額（新台幣千元）", 1),
@@ -620,17 +623,28 @@ def _quarterly_financial_source_definitions() -> tuple[dict[str, Any], ...]:
                     ("__total_equity", "total_equity_thousand_twd", "decimal", "權益總額（新台幣千元）", 0),
                     ("__current_assets", "current_assets_thousand_twd", "decimal", "流動資產（新台幣千元）", 0),
                     ("__current_liabilities", "current_liabilities_thousand_twd", "decimal", "流動負債（新台幣千元）", 0),
+                    ("__share_capital", "share_capital_thousand_twd", "decimal", "股本（新台幣千元）", 0),
+                    ("__retained_earnings", "retained_earnings_thousand_twd", "decimal", "保留盈餘（新台幣千元）", 0),
+                    ("__parent_equity", "parent_equity_thousand_twd", "decimal", "歸屬母公司權益（新台幣千元）", 0),
+                    ("__book_value_per_share", "book_value_per_share", "decimal", "每股參考淨值", 0),
                 ),
             }
         )
 
     income_statement_sources = (
         *(('TWSE', sector) for sector in ("basi", "bd", "ci", "fh", "ins", "mim")),
-        *(("TPEx", sector) for sector in ("bd", "ci")),
+        *(("TPEx", sector) for sector in ("basi", "bd", "ci", "fh")),
     )
     for market, sector in income_statement_sources:
         source_key = f"{market.lower()}_income_statement_{sector}"
         adapter_key, endpoint_url = SOURCE_CONTRACTS[source_key]
+        cfg = {
+            "kind": "quarterly_income_statement",
+            "market": market,
+            "industry_type": sector,
+        }
+        if market == "TPEx" and sector in ("basi", "fh"):
+            cfg["empty_result_is_valid"] = True
         definitions.append(
             {
                 "source_key": source_key,
@@ -653,11 +667,7 @@ def _quarterly_financial_source_definitions() -> tuple[dict[str, Any], ...]:
                 "enabled": 1,
                 "required_credential": None,
                 "schedule_hint": "daily",
-                "config": {
-                    "kind": "quarterly_income_statement",
-                    "market": market,
-                    "industry_type": sector,
-                },
+                "config": cfg,
                 "fields": common_period_fields
                 + (
                     (
@@ -2094,6 +2104,208 @@ def _trading_status_source_definitions():
 
 
 SOURCE_DEFINITIONS += _trading_status_source_definitions()
+
+
+def _p0_official_gap_source_definitions() -> tuple[dict[str, Any], ...]:
+    """Live-verified P0 TWSE/TPEx/TAIFEX sources filling corporate-action, risk, and regime gaps."""
+    specs = (
+        # Corporate actions (total-return auto-adjustment)
+        (
+            "twse_exright_daily",
+            "TWSE daily ex-right/ex-dividend adjustment (TWT49U)",
+            "stock",
+            "每日收集上市除權息前收盤價與參考價，提供總報酬還原調整係數",
+            "company_code+exright_date",
+            "daily_after_close",
+            {"kind": "twse_exright_table", "market": "TWSE", "empty_result_is_valid": True},
+            (("股票代號", "entity_id", "string", "證券代號", 1), ("除權息參考價", "ref_price", "decimal", "除權息參考價", 1)),
+        ),
+        (
+            "twse_capital_reduction_daily",
+            "TWSE capital reduction resume reference (TWTAUU)",
+            "stock",
+            "收集上市減資恢復買賣參考價，消除減資造成的假性暴漲暴跌",
+            "company_code+resume_date",
+            "daily_after_close",
+            {"kind": "twse_capital_reduction_table", "market": "TWSE", "empty_result_is_valid": True},
+            (("股票代號", "entity_id", "string", "證券代號", 1), ("恢復買賣參考價", "ref_price", "decimal", "恢復買賣參考價", 1)),
+        ),
+        (
+            "tpex_exright_daily",
+            "TPEx daily ex-right/ex-dividend adjustment",
+            "stock",
+            "每日收集上櫃除權息前收盤價與參考價，提供總報酬還原調整係數",
+            "company_code+exright_date",
+            "daily_after_close",
+            {"kind": "tpex_exright", "market": "TPEx", "empty_result_is_valid": True},
+            (("SecuritiesCompanyCode", "entity_id", "string", "證券代號", 1), ("__adj_factor", "adj_factor", "decimal", "除權息還原係數", 1)),
+        ),
+        # Pre-disposition & trading halts (risk guards)
+        (
+            "twse_pre_disposition_daily",
+            "TWSE pre-disposition accumulated attention list (notetrans)",
+            "stock",
+            "上市累計注意交易資訊（準處置名單），於真正進入 5/20 分盤處置前一天預警",
+            "company_code+date",
+            "daily_after_close",
+            {"kind": "pre_disposition", "market": "TWSE", "empty_result_is_valid": True},
+            (("Code", "entity_id", "string", "證券代號", 1), ("RecentlyMetAttentionSecuritiesCriteria", "criteria", "string", "累計注意條件", 1)),
+        ),
+        (
+            "tpex_pre_disposition_daily",
+            "TPEx pre-disposition accumulated attention list",
+            "stock",
+            "上櫃累計注意交易資訊（準處置名單），於進入分盤處置前預警",
+            "company_code+date",
+            "daily_after_close",
+            {"kind": "pre_disposition", "market": "TPEx", "empty_result_is_valid": True},
+            (("SecuritiesCompanyCode", "entity_id", "string", "證券代號", 1), ("AccumulationSituation", "criteria", "string", "累計注意條件", 1)),
+        ),
+        (
+            "twse_trading_halt_daily",
+            "TWSE temporary trading halt and resumption notices (TWTAWU)",
+            "stock",
+            "上市個股重大訊息暫停交易與恢復交易公告",
+            "company_code+halt_date",
+            "daily_after_close",
+            {"kind": "trading_halt", "market": "TWSE", "empty_result_is_valid": True},
+            (("Code", "entity_id", "string", "證券代號", 1), ("TradingHaltDate", "halt_date", "date", "暫停交易日期", 1)),
+        ),
+        (
+            "tpex_trading_halt_daily",
+            "TPEx temporary trading halt and resumption notices",
+            "stock",
+            "上櫃個股重大訊息暫停交易與恢復交易公告",
+            "company_code+halt_date",
+            "daily_after_close",
+            {"kind": "trading_halt", "market": "TPEx", "empty_result_is_valid": True},
+            (("SecuritiesCompanyCode", "entity_id", "string", "證券代號", 1), ("Date", "effective_date", "date", "公告日期", 1)),
+        ),
+        # TAIFEX derivatives & sentiment (MTX retail ratio + PCR + stock futures)
+        (
+            "taifex_futures_daily",
+            "TAIFEX daily futures market report (TX/MTX/stock futures OI)",
+            "market",
+            "收集臺指期、小臺期（計算散戶小台多空比所需全市場未平倉）與個股期貨日行情與未平倉",
+            "contract+month+session+date",
+            "daily_after_close",
+            {"kind": "taifex_futures_daily", "market": "TAIFEX"},
+            (("__contract", "contract", "string", "契約代號", 1), ("__effective_date", "effective_date", "date", "交易日期", 1)),
+        ),
+        (
+            "taifex_put_call_ratio_daily",
+            "TAIFEX daily options Put/Call Ratio",
+            "market",
+            "收集臺指選擇權每日 Put/Call 成交量比與未平倉量比，作為大盤多空情緒指標",
+            "date",
+            "daily_after_close",
+            {"kind": "taifex_put_call_ratio", "market": "TAIFEX"},
+            (("__effective_date", "effective_date", "date", "交易日期", 1), ("__put_call_oi_ratio_pct", "put_call_oi_ratio_pct", "decimal", "未平倉 Put/Call 比", 1)),
+        ),
+        # Total SBL balance (TWT72U - TWT93U = unsold SBL overhang)
+        (
+            "twse_sbl_balance_total_daily",
+            "TWSE/TPEx total securities lending balance (TWT72U)",
+            "stock",
+            "收集上市櫃借券總餘額，與 TWT93U 借券賣出餘額相減即可估算已借未賣空方潛在賣壓",
+            "company_code+date",
+            "daily_after_close",
+            {"kind": "twse_sbl_balance_total_table", "market": "TWSE_TPEx"},
+            (("證券代號", "entity_id", "string", "證券代號", 1), ("本日借券餘額股(4)=(1)+(2)-(3)", "total_sbl_balance_shares", "integer", "本日借券總餘額", 1)),
+        ),
+        # Market Regime: Breadth, 3-Insti NT$ amounts, Sector Turnover
+        (
+            "twse_market_breadth_daily",
+            "TWSE daily market breadth and limit-up/down counts (MI_INDEX MS)",
+            "market",
+            "收集集中市場每日上漲、漲停、下跌、跌停與持平家數，衡量大盤廣度與過熱狀態",
+            "date",
+            "daily_after_close",
+            {"kind": "twse_market_breadth_table", "market": "TWSE"},
+            (("date", "effective_date", "date", "交易日期", 1),),
+        ),
+        (
+            "twse_insti_amount_daily",
+            "TWSE daily three-institutional buy/sell/net NT$ amounts (BFI82U)",
+            "market",
+            "收集集中市場外資、投信、自營商（自行／避險）每日買賣金額與淨額（元）",
+            "investor+date",
+            "daily_after_close",
+            {"kind": "twse_insti_amount_table", "market": "TWSE"},
+            (("單位名稱", "investor", "string", "法人類別", 1), ("買賣差額", "net_amount_twd", "decimal", "買賣超金額", 1)),
+        ),
+        (
+            "tpex_insti_amount_daily",
+            "TPEx daily three-institutional buy/sell/net NT$ amounts",
+            "market",
+            "收集櫃買市場外資、投信、自營商每日買賣金額與淨額（元）",
+            "investor+date",
+            "daily_after_close",
+            {"kind": "tpex_insti_amount", "market": "TPEx"},
+            (("Investor", "investor", "string", "法人類別", 1), ("Net", "net_amount_twd", "decimal", "買賣超金額", 1)),
+        ),
+        (
+            "twse_sector_turnover_daily",
+            "TWSE daily sector turnover and index change (BFIAMU)",
+            "market",
+            "收集上市各類股每日成交金額、成交股數與指數漲跌，追蹤類股資金輪動",
+            "sector+date",
+            "daily_after_close",
+            {"kind": "twse_sector_turnover_table", "market": "TWSE"},
+            (("分類指數名稱", "sector", "string", "類股名稱", 1), ("成交金額", "trade_amount_twd", "decimal", "成交金額", 1)),
+        ),
+        (
+            "tpex_sector_turnover_daily",
+            "TPEx daily sector turnover weight",
+            "market",
+            "收集上櫃各產業每日成交金額與比重，追蹤中小型類股資金輪動",
+            "sector+date",
+            "daily_after_close",
+            {"kind": "tpex_sector_turnover", "market": "TPEx"},
+            (("Sector", "sector", "string", "產業別", 1), ("TradeWeight", "trade_weight_pct", "decimal", "成交比重", 1)),
+        ),
+        # Survivorship-free delisted company registry
+        (
+            "twse_delisted_companies",
+            "TWSE delisted companies registry",
+            "stock",
+            "收集證交所終止上市公司名冊與終止日，供回測驗證無存活偏差母體",
+            "company_code+delisting_date",
+            "daily",
+            {"kind": "delisted_companies", "market": "TWSE"},
+            (("Code", "entity_id", "string", "證券代號", 1), ("DelistingDate", "delisting_date", "date", "終止上市日期", 1)),
+        ),
+    )
+    definitions: list[dict[str, Any]] = []
+    for key, name, entity_type, purpose, join_key, schedule_hint, config, fields in specs:
+        adapter_key, endpoint_url = SOURCE_CONTRACTS[key]
+        definitions.append(
+            {
+                "source_key": key,
+                "source_name": name,
+                "adapter_key": adapter_key,
+                "endpoint_url": endpoint_url,
+                "target_domain": "stock",
+                "entity_type": entity_type,
+                "purpose": purpose,
+                "join_key": join_key,
+                "purpose_score": 0.95,
+                "joinability_score": 1.0,
+                "authority_score": 1.0,
+                "freshness_score": 0.95,
+                "cost_score": 1.0,
+                "approval_status": "approved",
+                "enabled": 1,
+                "required_credential": None,
+                "schedule_hint": schedule_hint,
+                "config": config,
+                "fields": fields,
+            }
+        )
+    return tuple(definitions)
+
+
+SOURCE_DEFINITIONS += _p0_official_gap_source_definitions()
 SOURCE_DEFINITIONS_BY_KEY = {item["source_key"]: item for item in SOURCE_DEFINITIONS}
 
 

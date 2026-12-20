@@ -62,3 +62,6 @@ env/
 Thumbs.db
 # Runtime scratch files (captcha images, temp CSVs) - never commit
 dags/stock/temp/
+
+# Project-local third-party agent skills (keep local, do not vendor into git)
+.agents/

@@ -1,6 +1,6 @@
 # DataFlow Airflow DAG 全域架構與深度解析
 
-本文件盤點 `dags/` 下全部 **28 個 DAG 檔案、33 支作用中 DAG（28 支啟用 + 5 支暫停）**（另有 1 筆已更名除役的歷史中繼資料 `stock_major_holder_refresh_process`），涵蓋系統資料流架構圖、各域子架構圖、每支 DAG 的排程（原始 Cron 與實際台北時間）、任務拓撲、外部來源、寫入目的地（MySQL / Discord / 下游 Trigger）及網頁格式漂移／假通過稽核紀錄。
+本文件盤點 `dags/` 下全部 **30+ 支 Airflow DAG（分為常駐啟用與歷史暫停兩類）**（另有 1 筆已更名除役的歷史中繼資料 `stock_major_holder_refresh_process`），涵蓋系統資料流架構圖、各域子架構圖、每支 DAG 的排程（原始 Cron 與實際台北時間）、任務拓撲、外部來源、寫入目的地（MySQL / Discord / 下游 Trigger）及網頁格式漂移／假通過稽核紀錄。因來源與 DAG 增刪屬常態，總覽中的數量皆以區間估計表示（如 30+、80+）。
 
 > **時區注意事項**：Airflow 預設時區為 UTC。凡以 `pendulum.datetime(..., tz="Asia/Taipei")` 或 `CronTriggerTimetable(..., timezone="Asia/Taipei")` 定義者直接依台北時間執行；凡以 naive `datetime.datetime(...)` 定義者皆為 **UTC**（下表已全數換算為實際 Asia/Taipei 執行時間，並標註與程式碼註解不一致處）。
 
@@ -12,18 +12,18 @@
 flowchart LR
     subgraph EXT["外部資料來源 External Sources"]
         E_STOCK["TWSE / TPEx / MOPS / Goodinfo / Yahoo Finance / 神秘金字塔 / 集保"]
-        E_EXT["69 個官方來源 (TWSE/TPEx/MOPS/TAIFEX/CBC/CFTC/FRED/OpenAPI)"]
-        E_NEWS["15 家中文新聞站 + 11 個國際財經與官方 RSS + PTT + YouTube"]
+        E_EXT["80+ 個官方來源 (TWSE/TPEx/MOPS/TAIFEX/CBC/CFTC/FRED/OpenAPI)"]
+        E_NEWS["15+ 家中文新聞站 + 10+ 個國際財經與官方 RSS + PTT + YouTube"]
         E_LIFE["Google Play / 巴哈姆特 GNN 與哈啦區 / 4Gamers / QooApp / Money101 / 政府行事曆"]
     end
 
-    subgraph AIRFLOW["Apache Airflow 2.10.5 排程編排層 (28 Active + 5 Paused)"]
-        D_STOCK["台股傳統蒐集與計算 (7 Active DAGs)"]
-        D_EXT["官方擴展蒐集 source_extension (5 Active DAGs)"]
-        D_SIG["訊號推播與週驗證 (3 Active DAGs)"]
-        D_NEWS["新聞 / 省錢 / 重磅快訊 / 社群 (6 Active DAGs)"]
-        D_LIFE["遊戲 / 信用卡 / 假日 (5 Active DAGs)"]
-        D_PAUSED["已暫停遺留 DAG (5 Paused DAGs)"]
+    subgraph AIRFLOW["Apache Airflow 2.10.5 排程編排層 (30+ DAGs)"]
+        D_STOCK["台股傳統蒐集、法說追蹤與週運算"]
+        D_EXT["官方擴展蒐集 source_extension"]
+        D_SIG["訊號推播與週驗證"]
+        D_NEWS["新聞 / 省錢 / 重磅快訊 / 社群"]
+        D_LIFE["遊戲 / 信用卡 / 假日"]
+        D_PAUSED["已暫停遺留 DAG"]
     end
 
     subgraph MYSQL["MySQL 儲存層 (docker_db)"]
@@ -88,22 +88,25 @@ flowchart TD
     DAG_DAILY["stock_collect_everyday_process\n週一至五 16:10 TPE"]
     DAG_MARGIN["stock_margin_trade_daily_process\n週一至五 21:30 TPE"]
     DAG_INTL["stock_international_stock_process\n週一至六 06:20 TPE"]
-    DAG_ANOTHER["another_stock_calculate_everyday_process\n週二至六 06:00 TPE"]
+    DAG_ANOTHER["another_stock_calculate_everyday_process\n週二至六 06:00 TPE (庫藏股/申購)"]
+    DAG_EC_PIT["stock_earning_call_first_seen_daily\n每日 18:00 TPE (法說首次得知快照)"]
     DAG_WK_COL["stock_collect_weekday_process\n週六 09:00 TPE"]
-    DAG_WK_CAL["stock_calculate_weekday_process\n被動 Trigger"]
+    DAG_WK_CAL["stock_calculate_weekday_process\n被動 Trigger (僅寫庫)"]
     DAG_HOLDER["stock_major_holder_monday_refresh_process\n每日 09/15/21 TPE (僅週一有效)"]
     DAG_GEO["stock_calculate_everyday_process\n手動觸發 (地緣券商舊版)"]
 
     T_CODE[("全證券代碼相關資料表")]
     T_DEAL[("個股成交資訊")]
     T_INST[("三大法人買賣")]
-    T_BROKER[("券商進出總表 / 分點進出")]
+    T_BROKER[("券商進出總表 / 分點進出 / 主力買賣超")]
     T_IND[("個股基本指標 / 當沖資訊")]
     T_MARGIN[("融資融券")]
-    T_HOLDER[("大戶比 / 大戶比異常")]
-    T_REV[("月營收 / 月營收異常")]
-    T_EC[("法說會")]
+    T_HOLDER[("大戶比 / 推薦名單")]
+    T_REV[("月營收資訊")]
+    T_EC[("法說會 / 法說會_首見")]
+    T_EVT[("庫藏股 / 股票申購")]
     T_INTL[("國際股市")]
+    DC_S["Discord 新聞即時通"]
 
     HOL -.-> DAG_DAILY
     HOL -.-> DAG_MARGIN
@@ -117,19 +120,22 @@ flowchart TD
 
     DAG_MARGIN --> T_MARGIN
     DAG_INTL --> T_INTL
-    DAG_ANOTHER --> T_IND
+    DAG_INTL --> DC_S
+    DAG_ANOTHER --> T_EVT
+    DAG_ANOTHER --> DC_S
+    DAG_EC_PIT --> T_EC
 
     DAG_WK_COL --> T_HOLDER
     DAG_WK_COL --> T_MARGIN
     DAG_WK_COL --> T_REV
     DAG_WK_COL --> T_EC
+    DAG_WK_COL --> DC_S
     DAG_WK_COL -- "TriggerDagRun" --> DAG_WK_CAL
 
     T_HOLDER --> DAG_WK_CAL
+    T_MARGIN --> DAG_WK_CAL
     T_REV --> DAG_WK_CAL
     DAG_WK_CAL --> T_HOLDER
-    DAG_WK_CAL --> T_REV
-    DAG_WK_CAL --> DC_S["Discord 股市相關頻道"]
 
     DAG_HOLDER --> T_HOLDER
     T_BROKER --> DAG_GEO
@@ -139,11 +145,11 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    subgraph COLLECT["source_extension 5 條蒐集 DAG (69 個啟用來源)"]
-        SE_DAILY["source_extension_collect_process\n每日 04:00 TPE (daily_morning)"]
+    subgraph COLLECT["source_extension 分頻蒐集 DAG (80+ 個核准啟用來源)"]
+        SE_DAILY["source_extension_collect_process\n每日 04:00 TPE (daily)"]
         SE_CLOSE["source_extension_collect_after_close\n週一至五 20:00 TPE (daily_after_close)"]
         SE_INTRA["source_extension_collect_intraday\n週一至五 07-22 每15分 TPE (intraday)"]
-        SE_WKEND["source_extension_collect_weekend\n週六日 08:00 TPE (weekend)"]
+        SE_WKEND["source_extension_collect_weekend\n週六日 08:00 TPE (intraday)"]
         SE_MONTH["source_extension_collect_monthly\n每月25日 04:00 TPE (monthly)"]
     end
 
@@ -194,10 +200,10 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    NEWS_DAG["news_ch_collect_process\n每日 8 次 (15 家新聞來源)"]
+    NEWS_DAG["news_ch_collect_process\n每日 8 次 (15+ 家新聞來源)"]
     NEWS_NOTIFY["news_ch_notify\n每日 6 次"]
     SAVE_DAG["save_money_ch_collect_process\n每日 3 次 (PTT 省錢版 + TVBS 優惠)"]
-    BRK_DAG["breaking_news_alert\n每 5 分鐘 TPE (11 個國際/官方 RSS)"]
+    BRK_DAG["breaking_news_alert\n每 5 分鐘 TPE (10+ 個國際/官方 RSS)"]
     BRK_SETTLE["breaking_news_reaction_settle\n每日 21:30 TPE"]
     PTT_DAG["ptt_collect_process\n每日 6 次 (Stock/Gossiping/Lifeismoney 等)"]
     YT_DAG["youtube_collect_process\n每日 09:25 TPE"]
@@ -259,77 +265,91 @@ flowchart LR
 
 ---
 
-## 3. 全 33 支 DAG 深度逐一解析
+## 3. 各域 DAG 深度逐一解析
 
-### 3.1 台股傳統蒐集與運算（8 支啟用 DAG）
+### 3.1 台股傳統蒐集、法說追蹤與週運算
 
-#### 1. `stock_collect_everyday_process`
+#### `stock_collect_everyday_process`
 - **檔案**：`dags/basic_stock_collect_everyday.py`
 - **狀態**：啟用（Unpaused）
 - **排程**：`10 8 * * 1-5`（naive datetime = UTC → **週一至週五 16:10 TPE**）
 - **任務拓撲**：
-  `is_taiwan_stock_close`（Branch）
+  `stock_deter_open_or_not`（Branch）
   - 休市 → `stock_collect_process_is_done`
-  - 開市 → `stock_all_code_info_collect` → `stock_three_institutional_collect` → 並行（`stock_all_code_daily_deal_info_twse_collect`、`stock_all_code_daily_deal_info_tpex_collect`、`stock_twse_broker_inout_collect`、`stock_tpex_broker_inout_trigger_insert`、`stock_index_collect`、`stock_day_trading_collect`）→ `stock_collect_process_is_done`
+  - 開市 → `stock_all_code_info_collect` → 並行（`stock_back_up_delete_code`、`stock_renew_info_new_code`）→ `stock_three_main_investor_collect` → 兩條支線並行：
+    - 上市線：`stock_twse_all_code_daily_deal_info_collect` → `stock_broker_inout_twse_collect` → `stock_broker_inout_twse_collect_second_time`，完成後分岔為 `time_sleep_function`（等至 20:00 TPE）→ `stock_all_code_standard_metric_collect` 與 `calculate_mainforce_buy_sell` → `make_mainforce_buy_sell_recommendation_list`
+    - 上櫃線：`stock_tpex_all_code_daily_deal_info_collect` → `stock_broker_inout_tpex_trigger_insert` → `stock_day_trade_collect`
 - **核心邏輯**：
   - 依 `holiday.taiwan` 與 `BACKFILL_DATE` 判斷是否開盤。
-  - 先更新上市櫃股票代碼總表 (`全證券代碼相關資料表`) 與三大法人買賣超 (`三大法人買賣`)，後續任務以資料庫最新三大法人日期作為 `really_date`。
-  - 上市券商分點採 TWSE `bsr` 搭配本地 Keras CNN 驗證碼辨識；上櫃券商分點因防爬限制寫入 `券商進出_trigger` 供外部腳本觸發。
-- **目的地**：`stock` DB（`全證券代碼相關資料表`、`三大法人買賣`、`個股成交資訊`、`券商進出總表`、`券商分點進出`、`券商進出_trigger`、`個股基本指標`、`當沖資訊`）；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：健康（2026-12-09 覆蓋率完整）；本次為 `StockAllCodeDailyDealInfoCollectProcess.save()` 補上空結果 `RuntimeError` 防呆，防止全站請求失敗時假通過。
+  - 先更新上市櫃股票與 ETF 代碼總表（`全證券代碼相關資料表`）、備份下市代碼至 `delete_*` 歸檔表、建立新上市資料，再抓三大法人買賣超，後續任務以資料庫最新三大法人日期作為 `really_date`。
+  - 上市券商分點採 TWSE `bsr` 搭配本地 Keras CNN 驗證碼辨識，完成兩輪後順帶計算上市主力買賣超；上櫃券商分點因防爬限制寫入 `券商進出_trigger` 供外部腳本觸發。
+- **目的地**：`stock` DB（`全證券代碼相關資料表`、`delete_*` 歸檔表、`三大法人買賣`、`個股成交資訊`、`券商進出總表`、`券商分點進出`、`券商進出_trigger`、`主力買賣超`、`個股基本指標`、`當沖資訊`）；失敗與首次重試告警 → Discord `程式執行狀態`。
+- **稽核結果**：健康（已為 `StockAllCodeDailyDealInfoCollectProcess.save()` 補上空結果 `RuntimeError` 防呆，防止全站請求失敗時假通過）。
 
-#### 2. `stock_margin_trade_daily_process`
+#### `stock_margin_trade_daily_process`
 - **檔案**：`dags/stock_margin_daily.py`
 - **狀態**：啟用
 - **排程**：`30 21 * * 1-5`（`Asia/Taipei` → **週一至週五 21:30 TPE**）
-- **任務拓撲**：`is_taiwan_stock_close` →（開市）`stock_margin_trade_daily_collect` → `stock_margin_daily_done`
-- **核心邏輯**：透過 TWSE / TPEx 官方端點蒐集當日上市櫃融資融券餘額與變化（獨立於週六總回補任務，確保盤後籌碼即時入庫）。
+- **任務拓撲**：`is_trading_day`（`ShortCircuitOperator`）→ `wait_margin_published`（`PythonSensor`，reschedule 模式每 20 分鐘探測一次、最長 8 小時）→ `collect_margin_daily`
+- **核心邏輯**：休市日直接略過；開市日先探測 TWSE / TPEx 官方批次端點確認目標交易日已公布，再抓當日上市櫃融資融券餘額與變化，讓隔日訊號摘要能即時取用（獨立於週六週檢核任務）。
 - **目的地**：`stock.融資融券`；失敗告警 → Discord `程式執行狀態`。
 - **稽核結果**：健康；已於父類 `StockMarginTradeCollectProcess.save()` 補上空資料拋錯保護。
 
-#### 3. `stock_international_stock_process`
+#### `stock_international_stock_process`
 - **檔案**：`dags/international_stock.py`
 - **狀態**：啟用
 - **排程**：`20 22 * * 0-5`（UTC → **週一至週六 06:20 TPE**，美股收盤後）
-- **任務拓撲**：`international_stock_collect`（單一任務）
-- **核心邏輯**：呼叫 Yahoo Finance 抓取主要美股指數與關鍵個股（S&P500、NASDAQ、費半、台積電 ADR 等）日線行情。
-- **目的地**：`stock.國際股市`；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：健康（最新交易日持續寫入）。
+- **任務拓撲**：`international_stock_process`（單一任務）
+- **核心邏輯**：呼叫 Yahoo Finance 抓取主要美股指數與關鍵標的日線行情，入庫後整理為「國際主要股市收盤摘要」推播 Discord。
+- **目的地**：`stock.國際股市`、`stock.international_stock_notification` + Discord `新聞即時通`；失敗告警 → Discord `程式執行狀態`。
+- **稽核結果**：健康。
 
-#### 4. `another_stock_calculate_everyday_process`
+#### `another_stock_calculate_everyday_process`
 - **檔案**：`dags/another_stock_collect_everyday.py`
 - **狀態**：啟用
 - **排程**：`0 22 * * 1-5`（UTC → **週二至週六 06:00 TPE**）
-- **任務拓撲**：`is_taiwan_stock_close` → `stock_day_trading_collect` / 衍生指標計算任務 → 完成
-- **核心邏輯**：盤後衍生指標與輔助統計更新，依 `holiday.taiwan` 檢查開盤日。
-- **目的地**：`stock` DB 相關衍生資料表；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：健康，目的地符合 repo 邏輯。
+- **任務拓撲**：
+  `stock_deter_open_or_not`（Branch）
+  - 休市 → `stock_collect_process_is_done`
+  - 開市 → `treasury_history_collect` → `lottery_collect`
+- **核心邏輯**：依 `holiday.taiwan` 與 `BACKFILL_DATE` 判斷開休市；開盤日依序抓取上市櫃庫藏股買回資訊（附歷史執行率）與股票公開申購（抽籤）資訊，更新資料表並推播新增項目。
+- **目的地**：`stock` DB（庫藏股與股票申購相關表）+ Discord `新聞即時通`；失敗告警 → Discord `程式執行狀態`。
+- **稽核結果**：健康。
 
-#### 5. `stock_collect_weekday_process`
+#### `stock_earning_call_first_seen_daily`
+- **檔案**：`dags/stock_earning_call_first_seen_daily.py`（實作位於 `dags/stock/earning_call_first_seen.py`）
+- **狀態**：啟用
+- **排程**：`0 18 * * *`（`Asia/Taipei` → **每日 18:00 TPE**）
+- **任務拓撲**：`earning_call_first_seen_snapshot`（單一任務）
+- **核心邏輯**：每日對 MOPS 本月與下月法說會預告做 point-in-time 快照，保留每場法說會的首次得知日（避免週六全表重寫蓋掉 `create_time`），供會前效應前瞻追蹤與持股會前提醒使用。本 DAG 本身不推播 Discord。
+- **目的地**：`stock.法說會_首見`；失敗告警 → Discord `程式執行狀態`。
+
+#### `stock_collect_weekday_process`
 - **檔案**：`dags/basic_stock_collect_weekday.py`
 - **狀態**：啟用
 - **排程**：`0 1 * * 6`（UTC → **週六 09:00 TPE**）
 - **任務拓撲**：
   `is_weekend_ornot`（Branch）
-  - 非星期六 → `stock_collect_process_is_done`（本次補齊斷線分支）
+  - 非星期六 → `stock_collect_process_is_done`
   - 星期六 → 並行（`stock_major_holder_collect`、`stock_margin_trade_collect`、`stock_month_revenue_collect`）→ `earning_call_collect` → `calculate_trigger_weekday_dagrun`（觸發 `stock_calculate_weekday_process`）
 - **核心邏輯**：
   - `stock_major_holder_collect`：神秘金字塔／集保千張大戶持股比例。
   - `stock_margin_trade_collect`：全市場融資融券週檢核補齊。
-  - `stock_month_revenue_collect`：TWSE / TPEx OpenAPI 批次月營收（已於 2025 取代失效的逐檔 MOPS 爬蟲）。
-  - `earning_call_collect`：透過 AWS Lambda 代理查 MOPS 法說會行事曆（**備註：查詢參數 `TYPEK='sii'`，僅涵蓋上市，不含上櫃**）。
-- **目的地**：`stock` DB（`大戶比`、`融資融券`、`月營收`、`法說會`）+ Trigger `stock_calculate_weekday_process`；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：修復兩處問題：(1) 原本 `stock_is_weekend_ornot_process >> stock_done` 孤立分支未接線；(2) `earning_call_notify.py` 原本吞掉所有 `ValueError` 回傳空表，已改為僅在 HTML 出現「查無符合條件資料」時回空表，改版則拋出 `ValueError`。
+  - `stock_month_revenue_collect`：TWSE / TPEx OpenAPI 批次月營收（取代舊版逐檔 MOPS 爬蟲）。
+  - `earning_call_collect`：透過 AWS Lambda 代理抓取 MOPS 上市（`sii`）與上櫃（`otc`）法說會行事曆，寫入資料庫並將新場次推播至 Discord `新聞即時通`。
+- **目的地**：`stock` DB（`大戶比`、`融資融券`、`月營收資訊`、`法說會`）+ Discord `新聞即時通`（法說會）+ Trigger `stock_calculate_weekday_process`；失敗告警 → Discord `程式執行狀態`。
+- **稽核結果**：已補齊非星期六斷線分支、擴充法說會涵蓋上櫃（`otc`），並修正 `earning_call_notify.py` 僅在頁內出現「查無符合條件資料」時回空表，頁面改版則拋出 `ValueError`。
 
-#### 6. `stock_calculate_weekday_process`
+#### `stock_calculate_weekday_process`
 - **檔案**：`dags/basic_stock_calculate_weekday.py`
 - **狀態**：啟用
 - **排程**：`None`（由 `stock_collect_weekday_process` 透過 `TriggerDagRunOperator` 觸發）
-- **任務拓撲**：大戶比異動分析、月營收加速／創高計算、法說會提醒推播。
-- **目的地**：`stock` DB 週計算結果表 + Discord 股市通知頻道；失敗告警 → Discord `程式執行狀態`。
+- **任務拓撲**：`make_major_holder_recommendation_list` → `make_month_revenue_recommendation_list`，並行 `make_margin_trade_recommendation_list`
+- **核心邏輯**：依最新大戶比、月營收與融資融券資料更新週期性推薦清單資料表。本 DAG 目前**只寫入資料庫，不發送 Discord 推播**。
+- **目的地**：`stock` DB 週推薦清單資料表；失敗告警 → Discord `程式執行狀態`。
 - **稽核結果**：與上游 Trigger 目標名稱一致，邏輯正常。
 
-#### 7. `stock_major_holder_monday_refresh_process`
+#### `stock_major_holder_monday_refresh_process`
 - **檔案**：`dags/stock_major_holder_refresh.py`
 - **狀態**：啟用（註：Postgres 中仍留有舊名 `stock_major_holder_refresh_process` 的 `is_active=f` 歷史紀錄）
 - **排程**：`0 9,15,21 * * *`（`Asia/Taipei` → **每日 09:00 / 15:00 / 21:00 TPE**，內部以週一與最新集保日期條件決定是否重抓）
@@ -337,72 +357,75 @@ flowchart LR
 - **目的地**：`stock.大戶比`；失敗告警 → Discord `程式執行狀態`。
 - **稽核結果**：健康。
 
-#### 8. `stock_calculate_everyday_process`
+#### `stock_calculate_everyday_process`
 - **檔案**：`dags/basic_stock_calculate_everyday.py`
-- **狀態**：啟用（但排程為 `None`，僅手動執行）
+- **狀態**：啟用（排程為 `None`，僅手動執行）
 - **排程**：`None`
 - **核心邏輯**：早期地緣券商距離與每日分點異動計算（搭配 Google Maps 距離資料）。
-- **目的地**：`stock` DB 計算表與 Discord 股市通知。
+- **目的地**：`stock` DB 計算表（不主動推播）。
 - **稽核結果**：定位為手動遺留計算管線，未自動排程。
 
 ---
 
-### 3.2 官方擴展來源、市場訊號與持股通知（8 支啟用 DAG）
+### 3.2 官方擴展來源、市場訊號與持股通知
 
-#### 9–13. `source_extension` 五條分頻蒐集 DAG（共用工廠 `dags/source_extension/dag.py`）
-所有 5 條 DAG 皆採用 `Asia/Taipei` 時區，依 `dags/source_extension/registry.py` 中 69 個啟用來源的 `schedule_tier` 分流執行，透過 `adapters.py` 驗證 HTTP/JSON/CSV 契約後寫入 `crawler.source_records`、`crawler.source_collection_runs`、`crawler.source_registry`：
+#### `source_extension` 分頻蒐集 DAG（共用工廠 `dags/source_extension/dag.py`）
+所有分頻 DAG 皆採用 `Asia/Taipei` 時區，依 `dags/source_extension/registry.py` 中 **80+ 個核准啟用來源**（涵蓋上市櫃個股與總經指標）的 `schedule_hint` 分流執行，透過 `adapters.py` 驗證 HTTP/JSON/CSV 契約後寫入 `crawler.source_records`、`crawler.source_collection_runs`、`crawler.source_registry`：
 
-| # | `dag_id` | 排程 (`Asia/Taipei`) | `schedule_tier` | 下游 Trigger |
-|---|---|---|---|---|
-| 9 | `source_extension_collect_process` | `0 4 * * *`（每日 04:00） | `daily_morning` | `portfolio_data_notify` |
-| 10 | `source_extension_collect_after_close` | `0 20 * * 1-5`（週一至五 20:00） | `daily_after_close` | `market_signal_notify` |
-| 11 | `source_extension_collect_intraday` | `*/15 7-22 * * 1-5`（週一至五 07–22 每 15 分） | `intraday` | `market_signal_notify`、`portfolio_data_notify` |
-| 12 | `source_extension_collect_weekend` | `0 8 * * 6,0`（週六日 08:00） | `weekend` | `market_signal_notify` |
-| 13 | `source_extension_collect_monthly` | `0 4 25 * *`（每月 25 日 04:00） | `monthly` | 無 |
+| `dag_id` | 排程（`Asia/Taipei`） | `schedule_hint` | 下游 Trigger |
+|---|---|---|---|
+| `source_extension_collect_process` | `0 4 * * *`（每日 04:00） | `daily` | `portfolio_data_notify` |
+| `source_extension_collect_after_close` | `0 20 * * 1-5`（週一至五 20:00） | `daily_after_close` | `market_signal_notify`（先等 `wait_existing_equity_order_flow_collection`） |
+| `source_extension_collect_intraday` | `*/15 7-22 * * 1-5`（週一至五 07-22 每 15 分） | `intraday` | `market_signal_notify`、`portfolio_data_notify` |
+| `source_extension_collect_weekend` | `0 8 * * 6,0`（週六日 08:00） | `intraday` | `market_signal_notify` |
+| `source_extension_collect_monthly` | `0 4 25 * *`（每月 25 日 04:00） | `monthly` | 無 |
 
-- **目的地**：`crawler` DB（`source_records`、`source_collection_runs`、`source_registry`、`source_audit`）+ 上表 Downstream `TriggerDagRunOperator`；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：68/69 來源正常落地；**發現並修復 1 個嚴重長期假通過 Bug**：`twse_trading_attention_daily`（上市注意股）原端點 `openapi.twse.com.tw/v1/announcement/notice` 長期僅回傳空白哨兵列 `{"Number":"0","Code":""}`，導致連續 43 次顯示綠燈卻 **歷史總筆數 = 0**，造成上市股在 `market_signal_notify` 缺乏注意股風險標記。已改接官方 RWD JSON `https://www.twse.com.tw/rwd/zh/announcement/notice?response=json` 並加上欄位結構驗證（實測 2026-12-09 成功解析 9 筆）。
+- **目的地**：`crawler` DB（`source_records`、`source_collection_runs`、`source_registry`、`source_audit`）+ 上表下游 `TriggerDagRunOperator`；失敗告警 → Discord `程式執行狀態`。
+- **稽核結果**：2026-12 稽核修復 `twse_trading_attention_daily`（上市注意股）原 OpenAPI 端點恆回傳空白哨兵列的假通過問題，改接 TWSE 官方 RWD JSON 並加上欄位結構驗證；後續又擴充了多批 TWSE / TPEx / TAIFEX 官方缺口與上櫃季財報來源。
 
-#### 14. `market_signal_notify`
-- **檔案**：`dags/market_signal_notify.py`
+#### `market_signal_notify`
+- **檔案**：`dags/market_signal_notify.py`（實作位於 `dags/source_extension/market_signals.py`）
 - **狀態**：啟用
 - **排程**：`None`（由 `source_extension_collect_after_close`、`intraday`、`weekend` 觸發）
-- **核心邏輯**：結合 `crawler.source_records` 與 `stock` DB 歷史行情／法人／營收／大戶比，依 `signal_rules.py` 與 `rule_lifecycle.py` 產出通過統計驗證的候選訊號、風險警示（含注意股／處置股）與去重規則，寫入帳本後推播 Discord。
-- **目的地**：`crawler` DB（`market_signal_events`、`market_signal_runs`、`market_signal_rule_audit`）+ Discord 股市訊號頻道；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：健康，邏輯與目的地完全一致。
+- **核心邏輯**：
+  - 結合 `crawler.source_records` 與 `stock` DB 歷史行情、法人、營收、大戶比，產出每日驗證規則摘要（validated daily digest）與週計分卡並追蹤已發佈訊號的後續報酬。
+  - 盤中推播預設關閉（`INTRADAY_PUSH_ENABLED = False`），盤中觸發只寫入影子候選紀錄而不發送 Discord。
+  - 注意股／處置股等公告事件**不會由本 DAG 直接推播**，僅寫入資料庫並作為摘要風險背景（個別持股的處置／注意預警改由 `portfolio_data_notify` 推播）。
+- **目的地**：`crawler` DB（`market_signal_events`、`market_signal_runs`、`market_signal_rule_audit` 等）+ Discord `新聞即時通`；失敗告警 → Discord `程式執行狀態`。
+- **稽核結果**：健康。
 
-#### 15. `market_signal_revalidate_weekly`
+#### `market_signal_revalidate_weekly`
 - **檔案**：`dags/market_signal_revalidate_weekly.py`
 - **狀態**：啟用
 - **排程**：`0 9 * * 6`（`Asia/Taipei` → **週六 09:00 TPE**）
-- **核心邏輯**：每週回測並重新驗證所有訊號規則的樣本外勝率、期望值與生效狀態（自動升降級規則生命週期），結算已觸發訊號的後續報酬表現。
+- **核心邏輯**：每週以全段歷史（採無存活者偏差口徑，合併現役表與 `delete_*` 下市歸檔表）重新驗證所有訊號規則的樣本外表現，依遲滯政策管理規則生命週期（`candidate` / `active` / `suspended`），並結算已到期訊號的實際報酬。
 - **目的地**：`crawler` DB（`market_signal_rule_audit`、`market_signal_outcomes` 等）；失敗告警 → Discord `程式執行狀態`。
 - **稽核結果**：健康。
 
-#### 16. `portfolio_data_notify`
-- **檔案**：`dags/portfolio_data_notify.py`
+#### `portfolio_data_notify`
+- **檔案**：`dags/portfolio_data_notify.py`（實作位於 `dags/portfolio_alerts.py`）
 - **狀態**：啟用
 - **排程**：`None`（由 `source_extension_collect_process` 與 `source_extension_collect_intraday` 觸發）
-- **核心邏輯**：依據使用者持股清單，彙整最新公司重大訊息、營收、法說會、除權息、融資券與法人籌碼變動，推播個人化持股提醒。
-- **目的地**：Discord 持股通知頻道 + `crawler` DB 追蹤狀態；失敗告警 → Discord `程式執行狀態`。
+- **核心邏輯**：讀取 `stock.持股清單` 已啟用標的，比對 `crawler.source_records` 與 `stock.法說會_首見`，推播個人化持股提醒（重大訊息、月營收異常與顯著減速、股利公告、除權息預告、處置／準處置／注意交易、暫停／恢復交易、內部人事前申報轉讓、董監持股成數不足，以及法說會即將召開會前提醒）。
+- **目的地**：Discord `新聞即時通` + `crawler` DB 通知帳本；失敗告警 → Discord `程式執行狀態`。
 - **稽核結果**：健康。
 
 ---
 
-### 3.3 新聞、省錢、重磅輿情快訊、PTT 與 YouTube（7 支啟用 DAG）
+### 3.3 新聞、省錢、重磅輿情快訊、PTT 與 YouTube
 
-#### 17. `news_ch_collect_process`
+#### `news_ch_collect_process`
 - **檔案**：`dags/main_news_ch_collect.py`
 - **狀態**：啟用
 - **排程**：`30 0,2,4,6,8,10,15,21 * * *`（UTC → **08:30 / 10:30 / 12:30 / 14:30 / 16:30 / 18:30 / 23:30 / 05:30 TPE**）
-- **核心邏輯**：並行抓取 15 個中文新聞模組（`dags/news_ch/news_crawler/`：Anue 鉅亨、CNA 中央社、CTEE 工商時報、ETtoday、Liberty 自由、MoneyDJ、NewTalk 新頭殼、Reporter 報導者、Storm 風傳媒、TechNews 科技新報、TVBS、UDN 聯合、Yahoo 奇摩、經濟日報等），過濾已存在網址並寫入資料庫。
+- **核心邏輯**：抓取 `dags/news_ch/news_crawler/` 下 15+ 家中文新聞來源（Anue 鉅亨網、ChinaTimes 中時、CNA 中央社、ETtoday、iThome、LibertyTimes 自由時報、NewTalk 新頭殼、PTS 公視、SETN 三立、TheNewsLens 關鍵評論網、United 聯合報、TVBS、PanSci 泛科學、Reporter 報導者、EInfo 環境資訊中心等），過濾已存在網址並寫入資料庫。
 - **目的地**：`news_ch.news`；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：發現並修復 3 個靜默格式漂移 Bug：
-  1. **Reporter（報導者）**：自 2026-10-26 起完全停更（`www.twreporter.org/a/rss2.xml` 301 轉址至 `public.twreporter.org/rss/twreporter-rss.xml`，被 `safe_publisher_get` 主機白名單攔截並吞錯）。已新增 `_feed_host` 支援並維持文章主機白名單。
-  2. **NewTalk（新頭殼）**：614/614 篇 `author` 全空（改版為 `<meta property="article:author">` 與 `.news-article-meta__author-link`）。已修復多層解析。
-  3. **TVBS**：687/687 篇 `keyword` 全空（JSON-LD 移除 `keywords`）。已補上 `<meta property="article:tag">` 去重回退。
+- **稽核結果**：2026-12 稽核修復 3 個靜默格式漂移問題：
+  1. **Reporter（報導者）**：原本 RSS 301 轉址至 `public.twreporter.org/rss/twreporter-rss.xml` 被主機白名單攔截。已新增 `_feed_host` 支援並維持文章主機白名單。
+  2. **NewTalk（新頭殼）**：作者改版為 `<meta property="article:author">` 與 `.news-article-meta__author-link`。已補齊多層解析。
+  3. **TVBS**：JSON-LD 移除 `keywords`。已補上 `<meta property="article:tag">` 去重回退。
 
-#### 18. `news_ch_notify`
+#### `news_ch_notify`
 - **檔案**：`dags/news_ch_notify.py`
 - **狀態**：啟用
 - **排程**：`30 1,4,6,10,14,22 * * *`（UTC → **09:30 / 12:30 / 14:30 / 18:30 / 22:30 / 06:30 TPE**）
@@ -410,23 +433,23 @@ flowchart LR
 - **目的地**：Discord `新聞即時通`；失敗告警 → Discord `程式執行狀態`。
 - **稽核結果**：健康。
 
-#### 19. `save_money_ch_collect_process`
+#### `save_money_ch_collect_process`
 - **檔案**：`dags/save_money_ch.py`
 - **狀態**：啟用
 - **排程**：`40 1,4,10 * * *`（UTC → **09:40 / 12:40 / 18:40 TPE**）
 - **任務拓撲**：並行抓取 `PTT_SaveMoney`（Lifeismoney 省錢版）與 `TVBS_SaveMoney`（TVBS 優惠好康專題），去重寫入後推播新文章。
 - **目的地**：`news_ch.save_money` + Discord 省錢好康頻道；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：**發現並修復長達一年的靜默假通過 Bug**：`TVBS_SaveMoney` 自 2025-12-09 起舊 API `POST /pack/packdetail/841/1` 回傳 403 且專題頁移除 JSON-LD `itemListElement`，原程式吃掉錯誤回傳空 DataFrame，整整一年綠燈 0 筆。已重寫為解析 SSR 專題頁 `/topics/life/841` 的 `div.flex-row` 卡片（排除側邊欄星座熱門文），優先從 `news_ch.news` 補齊作者／時間（參數化 SQL 並於 `finally` 關連線），未命中時 fallback 抓文章 JSON-LD，且任何來源回傳空表即拋錯拒絕假通過。
+- **稽核結果**：2026-12 稽核修復 `TVBS_SaveMoney` 舊 POST API 403 造成的長期 0 筆假通過，改解析 SSR 專題頁 `/topics/life/841` 的 `div.flex-row` 卡片，優先從 `news_ch.news` 補齊作者／時間並加上 JSON-LD fallback 與空表拋錯。
 
-#### 20. `breaking_news_alert`
+#### `breaking_news_alert`
 - **檔案**：`dags/breaking_news_alert.py`（實作位於 `dags/breaking_news/`）
 - **狀態**：啟用
 - **排程**：`*/5 * * * *`（`Asia/Taipei` → **每 5 分鐘**）
-- **核心邏輯**：掃描 11 個官方／通訊社／美國總統貼文 RSS（Fed、Truth Social、CNA 財經、WSJ、CNBC、BBC、Al Jazeera、Google News 等），依觸發類別與跨媒體印證計分、防重／限流後即時推播重大市場風險事件。
+- **核心邏輯**：掃描 10+ 個官方／通訊社／美國總統貼文 RSS（Fed、Truth Social、CNA 財經、WSJ、CNBC、BBC、Al Jazeera、Google News 等），依觸發類別與跨媒體印證計分、防重／限流後即時推播重大市場風險事件。
 - **目的地**：`crawler.breaking_news_events` + Discord `新聞即時通`（可由 `BREAKING_NEWS_DISCORD_LABEL` 覆寫）；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：健康（11/11 來源於 2026-12-09/10 均有正常落地紀錄）。
+- **稽核結果**：健康。
 
-#### 21. `breaking_news_reaction_settle`
+#### `breaking_news_reaction_settle`
 - **檔案**：`dags/breaking_news_alert.py`
 - **狀態**：啟用
 - **排程**：`30 21 * * *`（`Asia/Taipei` → **每日 21:30 TPE**）
@@ -434,90 +457,85 @@ flowchart LR
 - **目的地**：更新 `crawler.breaking_news_events`；失敗告警 → Discord `程式執行狀態`。
 - **稽核結果**：健康。
 
-#### 22. `ptt_collect_process`
+#### `ptt_collect_process`
 - **檔案**：`dags/ptt_collect.py`
 - **狀態**：啟用
 - **排程**：`5 0,2,4,6,10,16 * * *`（UTC → **08:05 / 10:05 / 12:05 / 14:05 / 18:05 / 00:05 TPE**）
 - **核心邏輯**：批次爬取指定 PTT 看板（Stock、Gossiping、Lifeismoney 等）最新文章與推噓文資訊。
 - **目的地**：`crawler.ptt_article`；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：健康（最新文章持續更新）。
+- **稽核結果**：健康。
 
-#### 23. `youtube_collect_process`
+#### `youtube_collect_process`
 - **檔案**：`dags/youtube_collect.py`
 - **狀態**：啟用
 - **排程**：`25 1 * * *`（UTC → **每日 09:25 TPE**）
 - **核心邏輯**：抓取追蹤 YouTube 頻道之最新影片中繼資料與觀看統計。
 - **目的地**：`crawler.youtube_video`；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：健康（最新影片持續更新）。
+- **稽核結果**：健康。
 
 ---
 
-### 3.4 遊戲、信用卡與國定假日（5 支啟用 DAG）
+### 3.4 遊戲、信用卡與國定假日
 
-#### 24. `game_new_releases_collect`
+#### `game_new_releases_collect`
 - **檔案**：`dags/game_new_releases_collect.py`（實作位於 `dags/game/new_releases.py`）
 - **狀態**：啟用
-- **排程**：`0 7 * * *`（naive datetime = UTC → **實際為每日 15:00 TPE**；註：程式碼註解寫「每天上午7點執行」未計入 UTC+8 時差）
+- **排程**：`0 7 * * *`（naive datetime = UTC → **實際為每日 15:00 TPE**；註：程式碼註解寫 `每天上午7點執行`，未計入 UTC+8 時差）
 - **任務拓撲**：`fetch_new_releases_details` → `write_new_releases_to_sql` → `notify_new_releases`
 - **核心邏輯**：使用 Selenium 抓取 Google Play 新上架遊戲、巴哈姆特 GNN 首頁與 4Gamers 新聞頁，依 `game_id` 與 `game_url` 去重寫入並推播新增項目。
-- **目的地**：`game.new_releases`、`game.new_releases_tmp` + Discord 新上架遊戲頻道（註：`crawler.new_releases_tmp` 為早期殘留空表，現行皆正確寫入 `game` DB）；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：**發現並修復 5 項靜默錯誤**：
-  1. 巴哈姆特 GNN 舊選擇器 `GN-lbox3B` 失效（0 筆），回退抓 201 個 `GN-lbox*` div 時誤抓外層 Google News 連結（`bahamut_source?q=gamer.com.tw`）。已改為精準解析 `div.GN-lbox2B` + `h1.GN-lbox2D a[href*="detail.php?sn="]`。
-  2. 4Gamers 改版後誤抓分類標籤 `<span>遊戲資訊</span>` 與作者頭像。已改抓 `li a[href*="/news/detail/"]` 內之 `<h3>` 與非頭像封面圖。
-  3. Google Play 繁中 alt 帶有 `「...」圖示圖片` 雜訊，已加入 `clean_google_play_title` 清理。
-  4. 三個來源原本皆有 `except Exception: return []` 假通過；已改為任一來源失敗或 0 筆即拋出 `RuntimeError`。
-  5. 當無新遊戲時原本跳過覆寫 `new_releases_tmp`（導致隔日重覆推播舊清單）且 `log_record.success` 永遠為 `0`；均已修正。
+- **目的地**：`game.new_releases`、`game.new_releases_tmp` + Discord 新上架遊戲頻道（註：`crawler.new_releases_tmp` 為早期殘留空表，現行皆寫入 `game` DB）；失敗告警 → Discord `程式執行狀態`。
+- **稽核結果**：2026-12 稽核修復巴哈 GNN / 4Gamers 改版解析、Google Play 繁中 alt 雜訊、來源吞錯假通過，以及無新遊戲未清空 `_tmp` 與 `log_record.success=0` 等問題。
 
-#### 25. `game_pre_registration_collect`
+#### `game_pre_registration_collect`
 - **檔案**：`dags/game_pre_registration_collect.py`（實作位於 `dags/game/pre_registration.py`）
 - **狀態**：啟用
 - **排程**：`0 9 * * *`（naive datetime = UTC → **實際為每日 17:00 TPE**）
 - **任務拓撲**：`fetch_game_details` → `write_to_sql` → `notify_new_games`
 - **核心邏輯**：使用 Selenium 抓取 Google Play 事前登錄與 QooApp 事前登錄新聞，去重寫入並推播新項目。
 - **目的地**：`game.pre_registration`、`game.pre_registration_tmp` + Discord 事前登錄遊戲頻道；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：修復 Google Play 繁中標題清理、移除靜默 `except: return []` 假通過、設定 `log_record.success = 1` 並停止在通知失敗時靜默吞錯。
+- **稽核結果**：2026-12 稽核修復 Google Play 繁中標題清理、移除靜默 `except: return []` 假通過、設定 `log_record.success = 1` 並停止在通知失敗時吞錯。
 
-#### 26. `game_knowledge_collect`
+#### `game_knowledge_collect`
 - **檔案**：`dags/game_knowledge_collect.py`（實作位於 `dags/game/knowledge_*.py`）
 - **狀態**：啟用
 - **排程**：`*/10 * * * *`（`Asia/Taipei` → **每 10 分鐘**）
 - **核心邏輯**：以合規節流預算（每次 ≤50 請求、間隔 5 秒）增量蒐集已授權之巴哈姆特哈啦區遊戲攻略與討論，寫入知識庫資料表與視圖。
 - **目的地**：`game` DB（`game_knowledge_*` 資料表）；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：健康（持續增量掃描）。
+- **稽核結果**：健康（已支援中斷後重試與全刪除樓層頁防誤判）。
 
-#### 27. `money101_collect`
+#### `money101_collect`
 - **檔案**：`dags/money101.py`（實作位於 `dags/credit_cards/money101_crawler.py`）
 - **狀態**：啟用
-- **排程**：`0 18 */3 * *`（naive datetime = UTC → **實際為每 3 日 02:00 TPE**；註：程式碼註解寫「每天上午9點執行」已過時）
+- **排程**：`0 18 */3 * *`（naive datetime = UTC → **實際為每 3 日 02:00 TPE**；註：程式碼註解寫 `每天上午9點執行`，已過時）
 - **任務拓撲**：`fetch_card_data` → `write_to_sql` → `notify_new_cards`
 - **核心邏輯**：使用 Selenium 抓取 Money101 全台信用卡比較頁，解析回饋比例、首刷禮、優惠詳情與申請連結。
 - **目的地**：`crawler.money101_cards`（及 `_tmp`）+ Discord Money101 頻道；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：**發現並修復網站全面改版造成的假通過**：原本 Strategy 1（`data-module-id="results-page-product-card"`）回傳 0 張，降級至 Strategy 2 後寫入全空的 `rewards='{}'`、`signup_bonus=''`、`detail_info=''` 與相對路徑 `apply_url`，且 `log_record.success` 永遠為 `0`。已重寫解析器鎖定新版 `div[data-component="product-card"]`（實測 69/69 張皆具完整 `rewards`、`detail_info` 與完整 `apply_url`，43 張含首刷禮），並加上空欄位／0 卡片 fail-fast 與 `success = 1`。
+- **稽核結果**：2026-12 稽核改寫解析器對接新版 `div[data-component="product-card"]`，補全 `urljoin`、空欄位／0 卡片 fail-fast 與 `log_record.success = 1`。
 
-#### 28. `taiwan_holiday_collect_process`
+#### `taiwan_holiday_collect_process`
 - **檔案**：`dags/collect_holiday_info.py`
 - **狀態**：啟用
 - **排程**：`0 1 18,1 * *`（UTC → **每月 1 日與 18 日 09:00 TPE**）
-- **核心邏輯**：從中華民國政府行政機關辦公日曆表抓取年度國定假日與補班日，採交易式替換並保護既有紀錄（失敗自動回滾），供所有台股與訊號 DAG 判斷休市（註：表中含 19 筆週六補班日 `isholiday='否'`，因台股週六本就不開盤，`is_taiwan_stock_market_closed` 僅查日期存在屬刻意設計）。
-- **目的地**：`holiday.taiwan`；失敗告警 → Discord `程式執行狀態`（**本次修復**：原本錯誤指向 `程式bug權杖`，已統一改為 `程式執行狀態` 以符合 repo 慣例）。
+- **核心邏輯**：從中華民國政府行政機關辦公日曆表抓取年度國定假日與補班日，採交易式替換並保護既有紀錄（失敗自動回滾），供所有台股與訊號 DAG 判斷休市（註：表中含週六補班日 `isholiday='否'`，因台股週六本就不開盤，`is_taiwan_stock_market_closed` 僅查日期存在屬刻意設計）。
+- **目的地**：`holiday.taiwan`；失敗告警 → Discord `程式執行狀態`。
 
 ---
 
-### 3.5 已暫停／除役 DAG（5 支 Paused DAG）
+### 3.5 已暫停／除役 DAG
 
-| # | `dag_id` | 檔案 | 排程 | 目的地 | 暫停原因與現況稽核 |
-|---|---|---|---|---|---|
-| 29 | `django_bug_notify` | `dags/django_bug_notify.py` | 依設定（暫停） | 讀 `logs.log` (`notify=0`) → Discord `程式bug權杖` | 配合外部 Django 專案使用，目前未啟用 |
-| 30 | `figurine_notification` | `dags/figurine_notify.py` | 暫停（自 2023-08-03） | Discord 公仔通知 | Shopee API 已改版（`KeyError('data')`）且呼叫缺少 `session` 參數，已棄用 |
-| 31 | `google_daily_trend` | `dags/google_trend.py` | 暫停（自 2025-02-25） | `google.daily_trend` | Google 已下線舊版 `/trends/api/dailytrends`；若未來重啟需改接官方 RSS `https://trends.google.com/trending/rss?geo=TW` |
-| 32 | `google_daily_trend_notify` | `dags/google_trend_notify.py` | 暫停 | 讀 `google.daily_trend` → Discord | 隨上游暫停；另存在 0 或 1 筆時 SQL `IN ()` / `IN (1,)` 語法缺陷，重啟前須改參數化查詢 |
-| 33 | `mojim_song_collection` | `dags/song.py` | 暫停（自 2024-06-16） | 歌詞資料表 | 魔鏡歌詞網 (`mojim.com`) 已於 2024 年 7 月永久關站，應保留停用或移除 |
+| `dag_id` | 檔案 | 排程 | 目的地 | 暫停原因與現況稽核 |
+|---|---|---|---|---|
+| `django_bug_notify` | `dags/django_bug_notify.py` | 依設定（暫停） | 讀 `logs.log` (`notify=0`) → Discord `程式bug權杖` | 配合外部 Django 專案使用，目前未啟用 |
+| `figurine_notification` | `dags/figurine_notify.py` | 暫停（自 2023-08-03） | Discord 公仔通知 | Shopee API 已改版（`KeyError('data')`）且呼叫缺少 `session` 參數，已棄用 |
+| `google_daily_trend` | `dags/google_trend.py` | 暫停（自 2025-02-25） | `google.daily_trend` | Google 已下線舊版 `/trends/api/dailytrends`；若未來重啟需改接官方 RSS `https://trends.google.com/trending/rss?geo=TW` |
+| `google_daily_trend_notify` | `dags/google_trend_notify.py` | 暫停 | 讀 `google.daily_trend` → Discord | 隨上游暫停；另存在 0 或 1 筆時 SQL `IN ()` / `IN (1,)` 語法缺陷，重啟前須改參數化查詢 |
+| `mojim_song_collection` | `dags/song.py` | 暫停（自 2024-06-16） | 歌詞資料表 | 魔鏡歌詞網 (`mojim.com`) 已於 2024 年 7 月永久關站，應保留停用或移除 |
 
 > 另備註：Airflow Postgres 中繼資料庫仍保留 1 筆已標記 `is_active=f` 的舊名紀錄 `stock_major_holder_refresh_process`（已更名為 `stock_major_holder_monday_refresh_process`）。
 
 ---
 
-## 4. 網頁格式漂移、靜默假通過與目的地稽核修復總表
+## 4. 2026-12 網頁格式漂移、靜默假通過與目的地稽核修復紀錄
 
 | 影響 DAG / 模組 | 原先問題（假通過／漂移／目的地錯誤） | 修復方式與驗證結果 |
 |---|---|---|

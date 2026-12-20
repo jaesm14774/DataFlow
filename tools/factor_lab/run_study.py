@@ -28,7 +28,6 @@ import pandas as pd
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 LAB_DATA = os.path.join(ROOT, "data")
-SD_DATA = os.path.join(ROOT, "..", "signal_deepdive", "data")
 
 MIN_TURNOVER_NTD = 50_000_000.0
 RET_CLIP = 0.80  # wider clip for 240d total returns (individual Taiwan winners can > +50%)
@@ -128,7 +127,7 @@ def _pivot_union(active: pd.DataFrame, delisted: pd.DataFrame, dcol: str, ccol: 
 def load_data() -> dict[str, Any]:
     t0 = time.time()
     print("[1/4] Loading active + delisted (delete_*) parquets...", flush=True)
-    px_act = pd.read_parquet(os.path.join(SD_DATA, "px.parquet"))
+    px_act = pd.read_parquet(os.path.join(LAB_DATA, "px.parquet"))
     px_del = pd.read_parquet(os.path.join(LAB_DATA, "del_px.parquet"))
     px_act["code"] = px_act["code"].astype(str).str.strip()
     px_del["code"] = px_del["code"].astype(str).str.strip()
@@ -152,13 +151,13 @@ def load_data() -> dict[str, Any]:
     vol = p["v"].unstack("code").reindex(sessions)
     cols = close.columns
 
-    ca = pd.read_parquet(os.path.join(SD_DATA, "corp_actions.parquet"))
+    ca = pd.read_parquet(os.path.join(LAB_DATA, "corp_actions.parquet"))
     adj_close = apply_corp_actions(close, ca)
     # Also compute open adjusted by same ratio (adj_close / close) for overnight/intraday consistency
     adj_ratio = (adj_close / close).replace([np.inf, -np.inf], np.nan)
     adj_open = open_ * adj_ratio
 
-    tri_df = pd.read_parquet(os.path.join(SD_DATA, "tri.parquet"))
+    tri_df = pd.read_parquet(os.path.join(LAB_DATA, "tri.parquet"))
     tri_df["d"] = pd.to_datetime(tri_df["d"])
     tri = tri_df.drop_duplicates("d").set_index("d")["tri"].sort_index().reindex(sessions).ffill()
 
@@ -174,7 +173,7 @@ def load_data() -> dict[str, Any]:
     is_delisted_col = pd.Series([c in set(delisted_only_codes) for c in cols], index=cols)
 
     # Load auxiliary tables (active + delete_*)
-    val_act = pd.read_parquet(os.path.join(SD_DATA, "val.parquet"))
+    val_act = pd.read_parquet(os.path.join(LAB_DATA, "val.parquet"))
     val_del = pd.read_parquet(os.path.join(LAB_DATA, "del_val.parquet"))
     pe = _pivot_union(val_act, val_del, "d", "code", "pe", sessions, cols)
     pb = _pivot_union(val_act, val_del, "d", "code", "pb", sessions, cols)
@@ -230,7 +229,7 @@ def load_data() -> dict[str, Any]:
     rev_seasonal_surprise = _map_pit_monthly("rev_seasonal_surprise")
 
     # TDCC holders (active + delisted), lag 3 sessions
-    h_act = pd.read_parquet(os.path.join(SD_DATA, "holder.parquet"))
+    h_act = pd.read_parquet(os.path.join(LAB_DATA, "holder.parquet"))
     h_del = pd.read_parquet(os.path.join(LAB_DATA, "del_holder.parquet"))
     h_cols = ["資料日期", "證券代號", "總股東人數", "平均張數/人", ">400張大股東持有百分比"]
     h_all = pd.concat([h_act[h_cols], h_del[h_cols]], ignore_index=True)

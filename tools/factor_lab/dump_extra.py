@@ -1,4 +1,4 @@
-"""Read-only export of delisted (delete_*) tables + missing active features for survivorship-free research."""
+"""Read-only export of active + delisted (delete_*) stock tables for survivorship-free research."""
 
 from __future__ import annotations
 
@@ -7,15 +7,43 @@ import sys
 import time
 
 import pandas as pd
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import URL
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "signal_deepdive"))
-import db  # noqa: E402
-
-OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(os.path.dirname(ROOT_DIR))
+DEFAULT_SQL_CONFIG = os.path.join(REPO_ROOT, "dags", "stock", "config", "sql_config.txt")
+OUT_DIR = os.path.join(ROOT_DIR, "data")
 os.makedirs(OUT_DIR, exist_ok=True)
 
+
+def make_engine(database: str = "stock", config_path: str = DEFAULT_SQL_CONFIG):
+    cfg = pd.read_csv(config_path, encoding="utf_8_sig", index_col="name")["value"]
+    url = URL.create(
+        "mysql+pymysql",
+        username=cfg["user"],
+        password=cfg["password"],
+        host=cfg["host"],
+        port=int(cfg["port"]),
+        database=database,
+        query={"charset": "utf8mb4"},
+    )
+    return create_engine(url)
+
+
 QUERIES = {
+    "px": (
+        "SELECT 資料日期 d, 證券代號 code, 開盤 o, 最高 h, 最低 l, 收盤 c, 成交量 v "
+        "FROM 個股成交資訊 WHERE 資料日期 >= '2012-01-01' AND 證券代號 REGEXP '^[1-9][0-9]{3}$'"
+    ),
+    "val": (
+        "SELECT 資料日期 d, 證券代號 code, `殖利率(%)` dy, 本益比 pe, 股價淨值比 pb "
+        "FROM 個股基本指標 WHERE 資料日期 >= '2012-01-01' AND 證券代號 REGEXP '^[1-9][0-9]{3}$'"
+    ),
+    "holder": (
+        "SELECT 資料日期, 證券代號, 總股東人數, `平均張數/人`, `>400張大股東持有百分比`, `>1000張大股東持有百分比` "
+        "FROM 大戶比例 WHERE 證券代號 REGEXP '^[1-9][0-9]{3}$'"
+    ),
     "del_px": (
         "SELECT 資料日期 d, 證券代號 code, 開盤 o, 最高 h, 最低 l, 收盤 c, 成交量 v "
         "FROM delete_個股成交資訊 WHERE 資料日期 >= '2012-01-01' AND 證券代號 REGEXP '^[1-9][0-9]{3}$'"
@@ -69,7 +97,7 @@ QUERIES = {
 
 
 def main() -> None:
-    eng = db.eng("stock")
+    eng = make_engine("stock")
     targets = sys.argv[1:] or list(QUERIES.keys())
     for name in targets:
         sql = QUERIES[name]

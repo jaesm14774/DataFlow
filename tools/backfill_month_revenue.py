@@ -29,10 +29,25 @@ from typing import Any
 
 import pandas as pd
 import requests
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import URL
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "signal_deepdive"))
-import db  # noqa: E402
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_SQL_CONFIG = os.path.join(REPO_ROOT, "dags", "stock", "config", "sql_config.txt")
+
+
+def make_engine(database: str = "stock", config_path: str = DEFAULT_SQL_CONFIG):
+    cfg = pd.read_csv(config_path, encoding="utf_8_sig", index_col="name")["value"]
+    url = URL.create(
+        "mysql+pymysql",
+        username=cfg["user"],
+        password=cfg["password"],
+        host=cfg["host"],
+        port=int(cfg["port"]),
+        database=database,
+        query={"charset": "utf8mb4"},
+    )
+    return create_engine(url)
 
 MOPS_STATIC_URL = "https://mopsov.twse.com.tw/nas/t21/{market}/t21sc03_{roc_year}_{month}_{ky}.html"
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -331,8 +346,8 @@ def main() -> None:
     parser.add_argument("--sleep", type=float, default=0.35, help="Pause between HTTP requests (seconds)")
     args = parser.parse_args()
 
-    eng_s = db.eng("stock")
-    eng_c = db.eng("crawler")
+    eng_s = make_engine("stock")
+    eng_c = make_engine("crawler")
 
     active_df = pd.read_sql(text("SELECT 證券代號 FROM 全證券代碼相關資料表"), eng_s)
     active_codes = set(active_df["證券代號"].dropna().astype(str).str.strip())

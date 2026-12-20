@@ -99,7 +99,7 @@ RULES: tuple[Rule, ...] = (
          "持股超過 400 張的大股東占比單週減少 1 個百分點以上（偏空對照組）。",
          ("price", "tdcc"), "大戶持股週變化", "{:+.1f} 個百分點", is_control=True),
     # rules_v2: versions registered after the 2026-12 stratified study
-    # (tools/signal_deepdive/REPORT.md). Same signal as foreign_trust_both_buy_3d, held 60
+    # (docs/signal_deepdive_report.md). Same signal as foreign_trust_both_buy_3d, held 60
     # sessions; the gate only counts signal dates from its registration on.
     Rule("foreign_trust_both_buy_3d_h60", "外資＋投信同步連 3 日買超（60 日版）",
          "與「外資＋投信同步連 3 日買超」同一條件，改以持有 60 個交易日衡量；"

@@ -22,6 +22,7 @@ from source_extension.schema import create_portfolio_schema
 NOTIFICATION_CHANNEL = "新聞即時通"
 MAX_ALERTS_PER_RUN = 20
 EXRIGHT_EVENT_TYPE = "corporate_action_preannouncement"
+UPCOMING_EARNING_CALL_EVENT_TYPE = "upcoming_earning_call"
 # Single-payment dividend threshold of the NHI supplementary premium.
 NHI_DIVIDEND_THRESHOLD = 20000
 # Ex-dividend dates are Taiwan dates; the Airflow containers run on UTC.
@@ -36,6 +37,19 @@ SOURCE_LABELS = {
     "tpex_dividends": "TPEx 上櫃公司股利公開資料",
     "twse_exright_preannouncement_daily": "TWSE 上市除權除息預告",
     "tpex_exright_preannouncement_daily": "TPEx 上櫃除權除息預告",
+    "twse_trading_disposition_daily": "TWSE 上市處置有價證券公告",
+    "tpex_trading_disposition_daily": "TPEx 上櫃處置有價證券公告",
+    "twse_pre_disposition_daily": "TWSE 上市累計注意交易（準處置）",
+    "tpex_pre_disposition_daily": "TPEx 上櫃累計注意交易（準處置）",
+    "twse_trading_attention_daily": "TWSE 上市注意交易資訊",
+    "tpex_trading_attention_daily": "TPEx 上櫃注意交易資訊",
+    "twse_trading_halt_daily": "TWSE 上市暫停／恢復交易公告",
+    "tpex_trading_halt_daily": "TPEx 上櫃暫停／恢復交易公告",
+    "twse_insider_transfer_planned": "TWSE 上市內部人事前申報轉讓",
+    "tpex_insider_transfer_planned": "TPEx 上櫃內部人事前申報轉讓",
+    "twse_director_shareholding_shortfall_daily": "TWSE 上市董監持股成數不足",
+    "tpex_director_shareholding_shortfall_daily": "TPEx 上櫃董監持股成數不足",
+    "stock_earning_call_first_seen": "MOPS 法說會預告（首次得知追蹤）",
 }
 
 DEFAULT_ALERT_RULES: tuple[dict[str, Any], ...] = (
@@ -72,6 +86,12 @@ DEFAULT_ALERT_RULES: tuple[dict[str, Any], ...] = (
         "enabled": False,
     },
     {
+        "rule_key": "held_revenue_deceleration",
+        "rule_name": "持股月營收年增顯著減速",
+        "event_type": "monthly_revenue",
+        "config": {"lookback_days": 45, "min_deceleration_pp": 25.0, "require_negative_yoy": True},
+    },
+    {
         "rule_key": "held_dividend_announcement",
         "rule_name": "持股公司股利公告",
         "event_type": "dividend",
@@ -82,6 +102,48 @@ DEFAULT_ALERT_RULES: tuple[dict[str, Any], ...] = (
         "rule_name": "持股除權息預告",
         "event_type": EXRIGHT_EVENT_TYPE,
         "config": {"future_days": 365},
+    },
+    {
+        "rule_key": "held_trading_disposition",
+        "rule_name": "持股列入處置（分盤交易）",
+        "event_type": "trading_disposition",
+        "config": {"lookback_days": 7},
+    },
+    {
+        "rule_key": "held_trading_pre_disposition",
+        "rule_name": "持股準處置預警（累計注意）",
+        "event_type": "trading_pre_disposition",
+        "config": {"lookback_days": 5},
+    },
+    {
+        "rule_key": "held_trading_halt",
+        "rule_name": "持股暫停／恢復交易公告",
+        "event_type": "trading_halt_notice",
+        "config": {"lookback_days": 5},
+    },
+    {
+        "rule_key": "held_trading_attention",
+        "rule_name": "持股列入注意交易資訊",
+        "event_type": "trading_attention_notice",
+        "config": {"lookback_days": 5},
+    },
+    {
+        "rule_key": "held_insider_transfer",
+        "rule_name": "持股內部人事前申報轉讓",
+        "event_type": "insider_transfer_planned",
+        "config": {"lookback_days": 7, "min_shares": 100_000},
+    },
+    {
+        "rule_key": "held_director_shortfall",
+        "rule_name": "持股董監持股成數不足",
+        "event_type": "statutory_director_shareholding_shortfall",
+        "config": {"lookback_days": 35},
+    },
+    {
+        "rule_key": "held_upcoming_earning_call",
+        "rule_name": "持股法說會即將召開（會前提醒）",
+        "event_type": UPCOMING_EARNING_CALL_EVENT_TYPE,
+        "config": {"future_days": 14},
     },
 )
 
@@ -246,6 +308,16 @@ def _load_recent_records(
     revenue_days = int(config_by_event.get("monthly_revenue", {}).get("lookback_days", 90))
     dividend_days = int(config_by_event.get("dividend", {}).get("lookback_days", 45))
     dividend_future_days = int(config_by_event.get("dividend", {}).get("future_days", 365))
+    risk_days = max(
+        int(config_by_event.get("trading_disposition", {}).get("lookback_days", 7)),
+        int(config_by_event.get("trading_pre_disposition", {}).get("lookback_days", 5)),
+        int(config_by_event.get("trading_halt_notice", {}).get("lookback_days", 5)),
+        int(config_by_event.get("trading_attention_notice", {}).get("lookback_days", 5)),
+        int(config_by_event.get("insider_transfer_planned", {}).get("lookback_days", 7)),
+    )
+    shortfall_days = int(
+        config_by_event.get("statutory_director_shareholding_shortfall", {}).get("lookback_days", 35)
+    )
     exright_future_days = int(config_by_event.get(EXRIGHT_EVENT_TYPE, {}).get("future_days", 365))
     today = _taipei_today()
     cursor.execute(
@@ -286,6 +358,22 @@ def _load_recent_records(
                   )
               )
               OR (
+                  source_records.event_type IN (
+                      'trading_disposition',
+                      'trading_pre_disposition',
+                      'trading_halt_notice',
+                      'trading_attention_notice',
+                      'insider_transfer_planned'
+                  )
+                  AND source_records.effective_date >= %s
+                  AND source_records.effective_date <= %s
+              )
+              OR (
+                  source_records.event_type='statutory_director_shareholding_shortfall'
+                  AND source_records.effective_date >= %s
+                  AND source_records.effective_date <= %s
+              )
+              OR (
                   source_records.event_type='corporate_action_preannouncement'
                   AND source_records.effective_date >= %s
                   AND source_records.effective_date <= %s
@@ -304,6 +392,10 @@ def _load_recent_records(
             now + dt.timedelta(days=1),
             now.date() - dt.timedelta(days=dividend_days),
             now.date() + dt.timedelta(days=dividend_future_days),
+            today - dt.timedelta(days=risk_days),
+            today + dt.timedelta(days=7),
+            today - dt.timedelta(days=shortfall_days),
+            today + dt.timedelta(days=1),
             today,
             today + dt.timedelta(days=exright_future_days),
         ),
@@ -314,6 +406,84 @@ def _load_recent_records(
         if record["event_type"] == EXRIGHT_EVENT_TYPE:
             record["record_hash"] = _exright_version_hash(record)
     return records
+
+
+def _load_upcoming_earning_calls(
+    cursor, codes: list[str], today: dt.date, future_days: int = 14,
+) -> list[dict[str, Any]]:
+    """Load upcoming earning calls for held stocks from ``stock.法說會_首見``."""
+    if not codes:
+        return []
+    placeholders = ", ".join(["%s"] * len(codes))
+    try:
+        cursor.execute(
+            f"""
+            SELECT 證券代號, 資料日期, 證券名稱, first_seen_on
+            FROM stock.`法說會_首見`
+            WHERE {_sql_stock_code("證券代號")} IN ({placeholders})
+              AND 資料日期 >= %s AND 資料日期 <= %s
+            ORDER BY 資料日期, 證券代號
+            """,
+            tuple(codes) + (today, today + dt.timedelta(days=future_days)),
+        )
+        rows = cursor.fetchall()
+    except Exception:
+        return []
+    out: list[dict[str, Any]] = []
+    for code, call_date, name, first_seen in rows:
+        norm = normalize_stock_code(code)
+        if not norm or call_date is None:
+            continue
+        call_dt = call_date.date() if isinstance(call_date, dt.datetime) else call_date
+        rec_hash = hashlib.sha256(f"earning_call_pre:{norm}:{call_dt}".encode("utf-8")).hexdigest()
+        out.append({
+            "id": None,
+            "source_key": "stock_earning_call_first_seen",
+            "record_hash": rec_hash,
+            "entity_id": norm,
+            "event_type": UPCOMING_EARNING_CALL_EVENT_TYPE,
+            "event_time": None,
+            "effective_date": call_dt,
+            "title": f"{name or norm} 法說會預告（{call_dt:%Y/%m/%d}）",
+            "metric_name": None,
+            "metric_value": None,
+            "value_text": json.dumps(
+                {"call_date": str(call_dt), "first_seen_on": str(first_seen or "")},
+                ensure_ascii=False,
+            ),
+            "source_url": "https://mopsov.twse.com.tw/mops/web/t100sb02_1",
+        })
+    return out
+
+
+def _trailing_3m_revenue_avg(cursor, record: dict[str, Any]) -> float | None:
+    """Return prior 3-month average monthly revenue YoY (%) for validated deceleration checks."""
+    if record.get("effective_date") is None:
+        return None
+    try:
+        cursor.execute(
+            f"""
+            SELECT metric_value
+            FROM source_records
+            WHERE source_key=%s AND event_type='monthly_revenue'
+              AND quality_status='ok'
+              AND {_sql_stock_code("entity_id")}=%s AND effective_date < %s
+              AND metric_value IS NOT NULL
+            ORDER BY effective_date DESC, id DESC
+            LIMIT 3
+            """,
+            (
+                record["source_key"],
+                normalize_stock_code(record["entity_id"]),
+                record["effective_date"],
+            ),
+        )
+        rows = [float(r[0]) for r in cursor.fetchall() if r and r[0] is not None]
+        if len(rows) < 3:
+            return None
+        return sum(rows) / 3.0
+    except Exception:
+        return None
 
 
 def _previous_revenue(cursor, record: dict[str, Any]) -> float | None:
@@ -358,6 +528,20 @@ def evaluate_record(
         return f"命中重要關鍵字：{matched}" if matched else None
 
     if rule["event_type"] == "monthly_revenue":
+        if rule["rule_key"] == "held_revenue_deceleration":
+            current_yoy = record.get("metric_value")
+            if current_yoy is None or previous_revenue_yoy is None:
+                return None
+            current_val = float(current_yoy)
+            decel_pp = current_val - float(previous_revenue_yoy)
+            min_decel = float(config.get("min_deceleration_pp", 25.0))
+            require_neg = bool(config.get("require_negative_yoy", True))
+            if decel_pp <= -min_decel and (not require_neg or current_val < 0):
+                return (
+                    f"月營收年增率 {current_val:+.1f}% 較前三月均值 ({previous_revenue_yoy:+.1f}%) "
+                    f"大幅減速 {decel_pp:+.1f} 個百分點（歷史實證避雷區間）"
+                )
+            return None
         # Do not turn a reported growth rate into a warning without a
         # point-in-time expectation and a validated surprise definition.
         return None
@@ -366,6 +550,33 @@ def evaluate_record(
         return "出現新的股利／除權息資料"
     if rule["event_type"] == EXRIGHT_EVENT_TYPE:
         return "持股出現尚未到期的除權息預告"
+    if rule["event_type"] == "trading_disposition":
+        return "持股被交易所列入處置股（分盤交易／預收款券，流動性顯著受限）"
+    if rule["event_type"] == "trading_pre_disposition":
+        details = _exright_details(record)
+        criteria = details.get("criteria") or record.get("title") or ""
+        return f"持股達累計注意交易門檻（準處置預警）：{criteria}"[:190]
+    if rule["event_type"] == "trading_halt_notice":
+        return "持股出現暫停交易／恢復交易公告"
+    if rule["event_type"] == "trading_attention_notice":
+        return "持股列入當日注意交易資訊"
+    if rule["event_type"] == "insider_transfer_planned":
+        shares = record.get("metric_value")
+        min_shares = float(config.get("min_shares", 100_000))
+        if shares is not None and float(shares) < min_shares:
+            return None
+        lots_txt = f"約 {float(shares) / 1000:,.0f} 張" if shares is not None else "達申報門檻"
+        return f"持股內部人事前申報轉讓（{lots_txt}）"
+    if rule["event_type"] == "statutory_director_shareholding_shortfall":
+        return "持股出現董監持股成數不足公告"
+    if rule["event_type"] == UPCOMING_EARNING_CALL_EVENT_TYPE:
+        ex_date = record.get("effective_date")
+        today = _taipei_today()
+        if isinstance(ex_date, dt.datetime):
+            ex_date = ex_date.date()
+        days_left = (ex_date - today).days if isinstance(ex_date, dt.date) else None
+        when = f"還有 {days_left} 天" if days_left is not None and days_left > 0 else "今日召開"
+        return f"法說會即將於 {ex_date} 召開（{when}；歷史實證會後 20 日多落後大盤，請提前檢視部位）"
     return None
 
 
@@ -455,7 +666,12 @@ def _format_alert(alert: dict[str, Any], name: str, reason: str) -> str:
 def find_alerts(cursor, holdings: dict[str, str], rules: dict[str, dict[str, Any]], now: dt.datetime) -> list[dict[str, Any]]:
     if not holdings or not rules:
         return []
-    records = _load_recent_records(cursor, sorted(holdings), now, rules)
+    codes = sorted(holdings)
+    records = _load_recent_records(cursor, codes, now, rules)
+    if any(r["event_type"] == UPCOMING_EARNING_CALL_EVENT_TYPE for r in rules.values()):
+        ec_rule = next(r for r in rules.values() if r["event_type"] == UPCOMING_EARNING_CALL_EVENT_TYPE)
+        ec_days = int(ec_rule["config"].get("future_days", 14))
+        records.extend(_load_upcoming_earning_calls(cursor, codes, _taipei_today(), future_days=ec_days))
     if not records:
         return []
 
@@ -482,20 +698,33 @@ def find_alerts(cursor, holdings: dict[str, str], rules: dict[str, dict[str, Any
         ]
         if not matching_rules:
             continue
-        previous = _previous_revenue(cursor, record) if record["event_type"] == "monthly_revenue" else None
         for rule in matching_rules:
             if (rule["rule_key"], record["record_hash"]) in notified:
                 continue
+            previous = None
+            if record["event_type"] == "monthly_revenue":
+                if rule["rule_key"] == "held_revenue_deceleration":
+                    previous = _trailing_3m_revenue_avg(cursor, record)
+                else:
+                    previous = _previous_revenue(cursor, record)
             reason = evaluate_record(record, rule, previous)
             if reason:
                 alerts.append({"record": record, "rule": rule, "reason": reason, "code": code})
 
     priority = {
-        "held_company_material_event": 0,
+        "held_trading_halt": 0,
+        "held_trading_disposition": 0,
+        "held_trading_pre_disposition": 0,
+        "held_company_material_event": 1,
         # Time-bound: must not be pushed out by the per-run cap.
         "held_exright_preannouncement": 1,
-        "held_dividend_announcement": 2,
-        "held_revenue_warning": 3,
+        "held_upcoming_earning_call": 2,
+        "held_insider_transfer": 2,
+        "held_director_shortfall": 2,
+        "held_trading_attention": 3,
+        "held_revenue_deceleration": 3,
+        "held_dividend_announcement": 4,
+        "held_revenue_warning": 5,
     }
     alerts.sort(key=lambda item: (priority.get(item["rule"]["rule_key"], 99), item["code"]))
     return alerts[:MAX_ALERTS_PER_RUN]

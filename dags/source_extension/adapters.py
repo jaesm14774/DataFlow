@@ -33,7 +33,7 @@ MAX_RESPONSE_BYTES_BY_SOURCE = {
 MAX_SOURCE_ROWS = 100_000
 MAX_RECORD_PAYLOAD_BYTES = 1 * 1024 * 1024
 MAX_TEXT_FIELD_BYTES = 60 * 1024
-MAX_MAPPED_SOURCES = 40
+MAX_MAPPED_SOURCES = 64
 TWSE_DAILY_QUOTES_FALLBACK_URL = (
     "https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data"
 )
@@ -867,7 +867,7 @@ for _sector in ("basi", "bd", "ci", "fh", "ins", "mim"):
         "twse_json",
         f"https://openapi.twse.com.tw/v1/opendata/t187ap06_L_{_sector}",
     )
-for _sector in ("bd", "ci"):
+for _sector in ("basi", "bd", "ci", "fh"):
     SOURCE_CONTRACTS[f"tpex_balance_sheet_{_sector}"] = (
         "tpex_json",
         f"https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap07_O_{_sector}",
@@ -876,6 +876,74 @@ for _sector in ("bd", "ci"):
         "tpex_json",
         f"https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap06_O_{_sector}",
     )
+SOURCE_CONTRACTS.update(
+    {
+        "twse_exright_daily": (
+            "twse_json",
+            "https://www.twse.com.tw/rwd/zh/exRight/TWT49U?response=json",
+        ),
+        "twse_capital_reduction_daily": (
+            "twse_json",
+            "https://www.twse.com.tw/rwd/zh/reducation/TWTAUU?response=json",
+        ),
+        "tpex_exright_daily": (
+            "tpex_json",
+            "https://www.tpex.org.tw/openapi/v1/tpex_exright_daily",
+        ),
+        "twse_pre_disposition_daily": (
+            "twse_json",
+            "https://openapi.twse.com.tw/v1/announcement/notetrans",
+        ),
+        "tpex_pre_disposition_daily": (
+            "tpex_json",
+            "https://www.tpex.org.tw/openapi/v1/tpex_trading_warning_note",
+        ),
+        "twse_trading_halt_daily": (
+            "twse_json",
+            "https://openapi.twse.com.tw/v1/exchangeReport/TWTAWU",
+        ),
+        "tpex_trading_halt_daily": (
+            "tpex_json",
+            "https://www.tpex.org.tw/openapi/v1/tpex_spendi_today",
+        ),
+        "taifex_futures_daily": (
+            "taifex_json",
+            "https://openapi.taifex.com.tw/v1/DailyMarketReportFut",
+        ),
+        "taifex_put_call_ratio_daily": (
+            "taifex_json",
+            "https://openapi.taifex.com.tw/v1/PutCallRatio",
+        ),
+        "twse_sbl_balance_total_daily": (
+            "twse_json",
+            "https://www.twse.com.tw/rwd/zh/lending/TWT72U?response=json",
+        ),
+        "twse_market_breadth_daily": (
+            "twse_json",
+            "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?response=json&type=MS",
+        ),
+        "twse_insti_amount_daily": (
+            "twse_json",
+            "https://www.twse.com.tw/rwd/zh/fund/BFI82U?response=json",
+        ),
+        "tpex_insti_amount_daily": (
+            "tpex_json",
+            "https://www.tpex.org.tw/openapi/v1/tpex_3insti_summary",
+        ),
+        "twse_sector_turnover_daily": (
+            "twse_json",
+            "https://www.twse.com.tw/rwd/zh/afterTrading/BFIAMU?response=json",
+        ),
+        "tpex_sector_turnover_daily": (
+            "tpex_json",
+            "https://www.tpex.org.tw/openapi/v1/tpex_trading_volume_ratio",
+        ),
+        "twse_delisted_companies": (
+            "twse_json",
+            "https://openapi.twse.com.tw/v1/company/suspendListingCsvAndHtml",
+        ),
+    }
+)
 ALLOWED_SOURCE_HOSTS = frozenset(
     {
         "openapi.twse.com.tw", "www.tpex.org.tw", "mopsfin.twse.com.tw",
@@ -921,11 +989,29 @@ def _invalid_numeric_value(value: Any) -> bool:
 
 
 def parse_roc_date(value: Any) -> dt.date | None:
-    """Parse Taiwan ROC dates such as 1150805, 1150629 or 20260805."""
+    """Parse Taiwan ROC dates such as 1150805, 115/6/8, 115年12月21日, or 20260805."""
 
     if value is None:
         return None
-    digits = re.sub(r"\D", "", str(value))
+    text = str(value).strip()
+    if not text:
+        return None
+    delimited = re.fullmatch(
+        r"(\d{2,4})\s*[年/\-\.]\s*(\d{1,2})\s*[月/\-\.]\s*(\d{1,2})\s*日?",
+        text,
+    )
+    if delimited:
+        try:
+            year_raw, month, day = (
+                int(delimited.group(1)),
+                int(delimited.group(2)),
+                int(delimited.group(3)),
+            )
+            year = year_raw if year_raw >= 1900 else year_raw + 1911
+            return dt.date(year, month, day)
+        except ValueError:
+            return None
+    digits = re.sub(r"\D", "", text)
     try:
         if len(digits) == 8 and int(digits[:4]) >= 1900:
             year, month, day = int(digits[:4]), int(digits[4:6]), int(digits[6:8])
@@ -1194,17 +1280,56 @@ def _normalize_quarterly_financial_record(
                 raw,
                 "淨利（淨損）歸屬於母公司業主",
                 "本期淨利（淨損）歸屬於母公司業主",
+                "淨利（損）歸屬於母公司業主",
             )
         )
-        reported_revenue = parse_number(_first_value(raw, "營業收入"))
+        reported_revenue = parse_number(_first_value(raw, "營業收入", "淨收益", "收益", "收入"))
+        gross_profit = parse_number(
+            _first_value(raw, "營業毛利（毛損）淨額", "營業毛利（毛損）", "營業毛利(毛損)淨額", "營業毛利(毛損)")
+        )
+        operating_income = parse_number(
+            _first_value(raw, "營業利益（損失）", "營業利益(損失)", "營業利益")
+        )
+        operating_expenses = parse_number(_first_value(raw, "營業費用"))
+        non_operating_income = parse_number(_first_value(raw, "營業外收入及支出"))
+        pretax_income = parse_number(
+            _first_value(
+                raw,
+                "稅前淨利（淨損）",
+                "繼續營業單位稅前淨利（淨損）",
+                "繼續營業單位稅前純益（純損）",
+                "繼續營業單位稅前損益",
+            )
+        )
+        net_income = parse_number(
+            _first_value(raw, "本期淨利（淨損）", "本期稅後淨利（淨損）")
+        )
         safe_record.update(
             {
                 "__basic_eps": basic_eps,
                 "__parent_net_income_reported": parent_net_income,
                 "__reported_revenue": reported_revenue,
+                "__gross_profit": gross_profit,
+                "__operating_income": operating_income,
+                "__operating_expenses": operating_expenses,
+                "__non_operating_income": non_operating_income,
+                "__pretax_income": pretax_income,
+                "__net_income": net_income,
                 "__industry_type": config["industry_type"],
             }
         )
+        details = {
+            "industry_type": config["industry_type"],
+            "basic_eps": basic_eps,
+            "reported_revenue": reported_revenue,
+            "gross_profit": gross_profit,
+            "operating_income": operating_income,
+            "operating_expenses": operating_expenses,
+            "non_operating_income": non_operating_income,
+            "pretax_income": pretax_income,
+            "net_income": net_income,
+            "parent_net_income": parent_net_income,
+        }
         industry = config["industry_type"]
         return _common_record(
             source,
@@ -1222,7 +1347,7 @@ def _normalize_quarterly_financial_record(
             title=str(name or ""),
             metric_name="basic_eps_ntd_per_share",
             metric_value=basic_eps,
-            value_text=None,
+            value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
             unit="TWD_per_share",
             currency="TWD",
             raw_record=safe_record,
@@ -1235,6 +1360,15 @@ def _normalize_quarterly_financial_record(
         equity = parse_number(_first_value(raw, "權益總計", "權益總額"))
         current_assets = parse_number(_first_value(raw, "流動資產"))
         current_liabilities = parse_number(_first_value(raw, "流動負債"))
+        non_current_assets = parse_number(_first_value(raw, "非流動資產"))
+        non_current_liabilities = parse_number(_first_value(raw, "非流動負債"))
+        share_capital = parse_number(_first_value(raw, "股本"))
+        retained_earnings = parse_number(_first_value(raw, "保留盈餘"))
+        parent_equity = parse_number(
+            _first_value(raw, "歸屬於母公司業主之權益合計", "歸屬於母公司業主之權益")
+        )
+        treasury_stock = parse_number(_first_value(raw, "庫藏股票"))
+        bvps = parse_number(_first_value(raw, "每股參考淨值"))
         safe_record.update(
             {
                 "__total_assets": assets,
@@ -1242,8 +1376,30 @@ def _normalize_quarterly_financial_record(
                 "__total_equity": equity,
                 "__current_assets": current_assets,
                 "__current_liabilities": current_liabilities,
+                "__non_current_assets": non_current_assets,
+                "__non_current_liabilities": non_current_liabilities,
+                "__share_capital": share_capital,
+                "__retained_earnings": retained_earnings,
+                "__parent_equity": parent_equity,
+                "__treasury_stock": treasury_stock,
+                "__book_value_per_share": bvps,
             }
         )
+        details = {
+            "industry_type": config["industry_type"],
+            "total_assets": assets,
+            "total_liabilities": liabilities,
+            "total_equity": equity,
+            "current_assets": current_assets,
+            "current_liabilities": current_liabilities,
+            "non_current_assets": non_current_assets,
+            "non_current_liabilities": non_current_liabilities,
+            "share_capital": share_capital,
+            "retained_earnings": retained_earnings,
+            "parent_equity": parent_equity,
+            "treasury_stock": treasury_stock,
+            "book_value_per_share": bvps,
+        }
         industry = config["industry_type"]
         return _common_record(
             source,
@@ -1259,7 +1415,7 @@ def _normalize_quarterly_financial_record(
             title=str(name or ""),
             metric_name="total_assets",
             metric_value=assets,
-            value_text=None,
+            value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
             unit="thousand_TWD",
             currency="TWD",
             raw_record=safe_record,
@@ -1515,6 +1671,10 @@ def _normalize_taifex_position_record(
     config = source["config"]
     if config.get("kind") == "taifex_futures_large_trader_oi":
         return _normalize_taifex_large_trader_record(source, raw)
+    if config.get("kind") == "taifex_futures_daily":
+        return _normalize_taifex_futures_daily_record(source, raw)
+    if config.get("kind") == "taifex_put_call_ratio":
+        return _normalize_taifex_put_call_ratio_record(source, raw)
 
     effective_date = parse_roc_date(_first_value(raw, "Date", "日期"))
     contract_code = _first_value(raw, "ContractCode", "商品名稱")
@@ -1682,6 +1842,113 @@ def _normalize_taifex_large_trader_record(
             )
             else "quarantine"
         ),
+    )
+
+
+def _normalize_taifex_futures_daily_record(
+    source: dict[str, Any], raw: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Normalize TAIFEX DailyMarketReportFut (index & single-stock futures OHLC/OI)."""
+    effective_date = parse_roc_date(_first_value(raw, "Date", "日期"))
+    contract = str(_first_value(raw, "Contract", "契約") or "").strip()
+    contract_month = str(_first_value(raw, "ContractMonth(Week)", "到期月份(週別)") or "").strip()
+    session = str(_first_value(raw, "TradingSession", "交易時段") or "").strip() or "一般"
+    if not contract:
+        return None
+    open_price = parse_number(_first_value(raw, "Open"))
+    high_price = parse_number(_first_value(raw, "High"))
+    low_price = parse_number(_first_value(raw, "Low"))
+    last_price = parse_number(_first_value(raw, "Last"))
+    settlement_price = parse_number(_first_value(raw, "SettlementPrice"))
+    volume = parse_number(_first_value(raw, "Volume"))
+    open_interest = parse_number(_first_value(raw, "OpenInterest"))
+    details = {
+        "contract": contract,
+        "contract_month": contract_month,
+        "trading_session": session,
+        "open": open_price,
+        "high": high_price,
+        "low": low_price,
+        "last": last_price,
+        "settlement_price": settlement_price,
+        "volume": volume,
+        "open_interest": open_interest,
+        "change": parse_number(_first_value(raw, "Change")),
+        "change_pct": _first_value(raw, "%"),
+        "best_bid": parse_number(_first_value(raw, "BestBid")),
+        "best_ask": parse_number(_first_value(raw, "BestAsk")),
+    }
+    safe_record = {
+        **raw,
+        "__effective_date": effective_date,
+        "__contract": contract,
+        "__contract_month": contract_month,
+        "__trading_session": session,
+        "__open_interest": open_interest,
+        "__volume": volume,
+    }
+    return _common_record(
+        source,
+        record_key=f"TAIFEX:fut:{effective_date}:{contract}:{contract_month}:{session}",
+        entity_id=f"{contract}::{contract_month}::{session}",
+        event_type="futures_daily_quote",
+        event_time=(
+            dt.datetime.combine(effective_date, dt.time.min) if effective_date else None
+        ),
+        effective_date=effective_date,
+        title=f"{contract} {contract_month}（{session}）",
+        metric_name="open_interest_contracts",
+        metric_value=open_interest,
+        value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
+        unit="contracts",
+        currency=None,
+        raw_record=safe_record,
+        quality_status="ok" if effective_date and contract and contract_month else "quarantine",
+    )
+
+
+def _normalize_taifex_put_call_ratio_record(
+    source: dict[str, Any], raw: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Normalize TAIFEX PutCallRatio daily market sentiment snapshot."""
+    effective_date = parse_roc_date(_first_value(raw, "Date", "日期"))
+    put_vol = parse_number(_first_value(raw, "PutVolume"))
+    call_vol = parse_number(_first_value(raw, "CallVolume"))
+    pcr_vol = parse_number(_first_value(raw, "PutCallVolumeRatio%"))
+    put_oi = parse_number(_first_value(raw, "PutOI"))
+    call_oi = parse_number(_first_value(raw, "CallOI"))
+    pcr_oi = parse_number(_first_value(raw, "PutCallOIRatio%"))
+    details = {
+        "put_volume": put_vol,
+        "call_volume": call_vol,
+        "put_call_volume_ratio_pct": pcr_vol,
+        "put_oi": put_oi,
+        "call_oi": call_oi,
+        "put_call_oi_ratio_pct": pcr_oi,
+    }
+    safe_record = {
+        **raw,
+        "__effective_date": effective_date,
+        "__put_call_oi_ratio_pct": pcr_oi,
+        "__put_call_volume_ratio_pct": pcr_vol,
+    }
+    return _common_record(
+        source,
+        record_key=f"TAIFEX:pcr:{effective_date}",
+        entity_id="TXO",
+        event_type="options_put_call_ratio_daily",
+        event_time=(
+            dt.datetime.combine(effective_date, dt.time.min) if effective_date else None
+        ),
+        effective_date=effective_date,
+        title="TAIFEX 臺指選擇權 Put/Call Ratio",
+        metric_name="put_call_oi_ratio_pct",
+        metric_value=pcr_oi,
+        value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
+        unit="percent",
+        currency=None,
+        raw_record=safe_record,
+        quality_status="ok" if effective_date and pcr_oi is not None else "quarantine",
     )
 
 
@@ -2311,10 +2578,16 @@ def _normalize_market_record(
         trade_volume = _first_value(raw, "TradeVolume", "TradingShares", "成交股數")
         trade_volume_value = parse_number(trade_volume)
         transaction_amount = parse_number(
-            _first_value(raw, "TransactionAmount", "成交金額")
+            _first_value(raw, "TradeValue", "TransactionAmount", "成交金額")
         )
         transaction_count = parse_number(
-            _first_value(raw, "TransactionNumber", "成交筆數")
+            _first_value(raw, "Transaction", "TransactionNumber", "成交筆數")
+        )
+        latest_bid_price = parse_number(
+            _first_value(raw, "LatestBidPrice", "最後揭示買價")
+        )
+        latest_ask_price = parse_number(
+            _first_value(raw, "LatestAskPrice", "最後揭示賣價")
         )
         no_trade = bool(
             market == "TPEx"
@@ -2335,22 +2608,27 @@ def _normalize_market_record(
             )
             else "quarantine"
         )
+        quote_details = {
+            "market": market_label,
+            "change": change,
+            "opening_price": opening_price_value,
+            "highest_price": highest_price_value,
+            "lowest_price": lowest_price_value,
+            "closing_price": closing_price_value,
+            "trade_volume": trade_volume_value,
+            "trade_value": transaction_amount,
+            "transaction_count": transaction_count,
+            "latest_bid_price": latest_bid_price,
+            "latest_ask_price": latest_ask_price,
+            "no_trade": no_trade,
+            "price_change_unavailable": (
+                "no_trade" if no_trade
+                else "exchange_marker_or_missing" if change is None
+                else None
+            ),
+        }
         value_text = json.dumps(
-            {
-                "market": market_label,
-                "change": change,
-                "opening_price": opening_price_value,
-                "highest_price": highest_price_value,
-                "lowest_price": lowest_price_value,
-                "closing_price": closing_price_value,
-                "trade_volume": trade_volume_value,
-                "no_trade": no_trade,
-                "price_change_unavailable": (
-                    "no_trade" if no_trade
-                    else "exchange_marker_or_missing" if change is None
-                    else None
-                ),
-            },
+            quote_details,
             ensure_ascii=False,
             separators=(",", ":"),
         )
@@ -2391,6 +2669,12 @@ def _normalize_market_record(
             _first_value(raw, "SecuritiesInvestmentTrustCompanies-Difference")
         )
         dealers_net = parse_number(_first_value(raw, "Dealers-Difference"))
+        dealers_prop_net = parse_number(
+            _first_value(raw, "Dealers(Proprietary)-Difference", "Dealers(Proprietary)Difference")
+        )
+        dealers_hedge_net = parse_number(
+            _first_value(raw, "Dealers(Hedge)-Difference", "Dealers(Hedge)Difference")
+        )
         total_net = parse_number(_first_value(raw, "TotalDifference"))
         required_values = (foreign_net, trust_net, dealers_net, total_net)
         integer_values_valid = all(
@@ -2411,6 +2695,8 @@ def _normalize_market_record(
             "foreign_dealers_net_shares": foreign_dealer_net,
             "investment_trust_net_shares": trust_net,
             "dealers_net_shares": dealers_net,
+            "dealers_proprietary_net_shares": dealers_prop_net,
+            "dealers_hedge_net_shares": dealers_hedge_net,
             "three_institution_total_net_shares": total_net,
             "interpretation": "official_daily_flow_context_only_until_pit_and_outcome_validation",
             "publication_time_semantics": "not_provided_by_source",
@@ -3096,6 +3382,218 @@ def _normalize_market_record(
             ),
         )
 
+    if kind == "tpex_exright":
+        code_text = str(_first_value(raw, "SecuritiesCompanyCode", "股票代號") or "").strip()
+        if not code_text:
+            return None
+        name_text = str(_first_value(raw, "CompanyName", "股票名稱") or "").strip()
+        effective_date = parse_roc_date(_first_value(raw, "Date", "資料日期"))
+        prev_close = parse_number(
+            _first_value(raw, "ClosePriceBeforeExRightsDiviend", "ClosePriceBeforeExRightsDividend")
+        )
+        ref_price = parse_number(
+            _first_value(raw, "ExRightsDiviendQuote", "ExRightsDividendQuote", "OpeningReferencePrice")
+        )
+        cash_div = parse_number(_first_value(raw, "CashDividend", "CashDivdend"))
+        stock_div = parse_number(_first_value(raw, "StockDividend"))
+        action = str(_first_value(raw, "ExRightsDiviend", "ExRightsDividend") or "").strip()
+        adj_factor = (
+            round(ref_price / prev_close, 8)
+            if prev_close is not None and prev_close > 0 and ref_price is not None and ref_price > 0
+            else None
+        )
+        details = {
+            "market": "上櫃",
+            "action": action,
+            "prev_close": prev_close,
+            "ref_price": ref_price,
+            "cash_dividend": cash_div,
+            "stock_dividend": stock_div,
+            "adj_factor": adj_factor,
+        }
+        safe_record = {**raw, "市場別": "上櫃", "__adj_factor": adj_factor}
+        return _common_record(
+            source,
+            record_key=f"TPEx:exright:{code_text}:{effective_date}",
+            entity_id=code_text,
+            event_type="corporate_action_exright",
+            event_time=dt.datetime.combine(effective_date, dt.time.min) if effective_date else None,
+            effective_date=effective_date,
+            title=f"{name_text or code_text} {action}".strip(),
+            metric_name="exright_adj_factor",
+            metric_value=adj_factor,
+            value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
+            unit="ratio",
+            currency="TWD",
+            raw_record=safe_record,
+            quality_status="ok" if effective_date and adj_factor is not None else "quarantine",
+        )
+
+    if kind == "pre_disposition":
+        code_text = str(_first_value(raw, "Code", "SecuritiesCompanyCode", "證券代號") or "").strip()
+        if not code_text:
+            return None
+        name_text = str(_first_value(raw, "Name", "CompanyName", "證券名稱") or "").strip()
+        criteria = str(
+            _first_value(raw, "RecentlyMetAttentionSecuritiesCriteria", "AccumulationSituation") or ""
+        ).strip()
+        effective_date = parse_roc_date(_first_value(raw, "Date", "資料日期"))
+        if effective_date is None and criteria:
+            matches = re.findall(r"(\d{2,3})年(\d{1,2})月(\d{1,2})日", criteria)
+            if matches:
+                y, m, d = matches[-1]
+                effective_date = parse_roc_date(f"{y}/{m}/{d}")
+        if effective_date is None:
+            effective_date = dt.datetime.now(ZoneInfo("Asia/Taipei")).date()
+        market_label = "上市" if market == "TWSE" else "上櫃"
+        details = {"market": market_label, "criteria": criteria}
+        safe_record = {**raw, "市場別": market_label, "__effective_date": effective_date}
+        return _common_record(
+            source,
+            record_key=f"{market}:pre_disposition:{code_text}:{effective_date}",
+            entity_id=code_text,
+            event_type="trading_pre_disposition",
+            event_time=dt.datetime.combine(effective_date, dt.time.min),
+            effective_date=effective_date,
+            title=f"{name_text or code_text} 達公布注意交易資訊累計門檻（準處置）",
+            metric_name=None,
+            metric_value=None,
+            value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
+            unit=None,
+            currency=None,
+            raw_record=safe_record,
+            quality_status="ok" if code_text and criteria else "quarantine",
+        )
+
+    if kind == "trading_halt":
+        code_text = str(_first_value(raw, "Code", "SecuritiesCompanyCode", "證券代號") or "").strip()
+        if not code_text:
+            return None
+        name_text = str(_first_value(raw, "Name", "CompanyName", "證券名稱") or "").strip()
+        halt_date = parse_roc_date(_first_value(raw, "TradingHaltDate", "暫停交易", "Date"))
+        resume_date = parse_roc_date(_first_value(raw, "TradingResumptionDate", "恢復交易"))
+        effective_date = halt_date or parse_roc_date(_first_value(raw, "Date"))
+        market_label = "上市" if market == "TWSE" else "上櫃"
+        details = {
+            "market": market_label,
+            "halt_date": halt_date.isoformat() if halt_date else None,
+            "halt_time": _first_value(raw, "TradingHaltTime"),
+            "resumption_date": resume_date.isoformat() if resume_date else None,
+            "resumption_time": _first_value(raw, "TradingResumptionTime"),
+            "halt_text": _first_value(raw, "暫停交易"),
+            "resumption_text": _first_value(raw, "恢復交易"),
+        }
+        safe_record = {**raw, "市場別": market_label}
+        return _common_record(
+            source,
+            record_key=f"{market}:trading_halt:{code_text}:{effective_date}:{resume_date or ''}",
+            entity_id=code_text,
+            event_type="trading_halt_notice",
+            event_time=dt.datetime.combine(effective_date, dt.time.min) if effective_date else None,
+            effective_date=effective_date,
+            title=f"{name_text or code_text} 暫停／恢復交易公告",
+            metric_name=None,
+            metric_value=None,
+            value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
+            unit=None,
+            currency=None,
+            raw_record=safe_record,
+            quality_status="ok" if code_text and effective_date else "quarantine",
+        )
+
+    if kind == "tpex_insti_amount":
+        effective_date = parse_roc_date(_first_value(raw, "Date", "資料日期"))
+        investor = str(_first_value(raw, "Investor", "單位名稱") or "").strip()
+        if not investor:
+            return None
+        buy_amt = parse_number(_first_value(raw, "PurchaseAmount"))
+        sell_amt = parse_number(_first_value(raw, "SaleAmount"))
+        net_amt = parse_number(_first_value(raw, "Net"))
+        details = {
+            "market": "上櫃",
+            "investor": investor,
+            "buy_amount_twd": buy_amt,
+            "sell_amount_twd": sell_amt,
+            "net_amount_twd": net_amt,
+        }
+        return _common_record(
+            source,
+            record_key=f"TPEx:insti_amount:{effective_date}:{investor}",
+            entity_id=f"TPEX::{investor}",
+            event_type="market_institutional_amount_daily",
+            event_time=dt.datetime.combine(effective_date, dt.time.min) if effective_date else None,
+            effective_date=effective_date,
+            title=f"上櫃三大法人金額｜{investor}",
+            metric_name="institutional_net_amount_twd",
+            metric_value=net_amt,
+            value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
+            unit="TWD",
+            currency="TWD",
+            raw_record=raw,
+            quality_status="ok" if effective_date and net_amt is not None else "quarantine",
+        )
+
+    if kind == "tpex_sector_turnover":
+        cleaned = {str(k).strip(): v for k, v in raw.items()}
+        effective_date = parse_roc_date(_first_value(cleaned, "Date", "資料日期"))
+        sector = str(_first_value(cleaned, "Sector", "產業別") or "").strip()
+        if not sector:
+            return None
+        trade_amount = parse_number(_first_value(cleaned, "TradeAmount"))
+        trade_weight = parse_number(_first_value(cleaned, "TradeWeight"))
+        shares = parse_number(_first_value(cleaned, "NumberOfSharesTraded"))
+        details = {
+            "market": "上櫃",
+            "sector": sector,
+            "trade_amount_twd": trade_amount,
+            "trade_weight_pct": trade_weight,
+            "shares_traded": shares,
+        }
+        return _common_record(
+            source,
+            record_key=f"TPEx:sector_turnover:{effective_date}:{sector}",
+            entity_id=f"TPEX::{sector}",
+            event_type="sector_turnover_daily",
+            event_time=dt.datetime.combine(effective_date, dt.time.min) if effective_date else None,
+            effective_date=effective_date,
+            title=f"上櫃類股成交比重｜{sector}",
+            metric_name="sector_turnover_share_pct",
+            metric_value=trade_weight,
+            value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
+            unit="percent",
+            currency="TWD",
+            raw_record=cleaned,
+            quality_status="ok" if effective_date and trade_amount is not None else "quarantine",
+        )
+
+    if kind == "delisted_companies":
+        code_text = str(_first_value(raw, "Code", "公司代號") or "").strip()
+        if not code_text:
+            return None
+        company = str(_first_value(raw, "Company", "公司名稱") or "").strip()
+        delist_date = parse_roc_date(_first_value(raw, "DelistingDate", "終止上市日期"))
+        details = {
+            "market": "上市",
+            "company": company,
+            "delisting_date": delist_date.isoformat() if delist_date else None,
+        }
+        return _common_record(
+            source,
+            record_key=f"TWSE:delisted:{code_text}:{delist_date or ''}",
+            entity_id=code_text,
+            event_type="company_delisted",
+            event_time=dt.datetime.combine(delist_date, dt.time.min) if delist_date else None,
+            effective_date=delist_date,
+            title=f"{company or code_text} 終止上市",
+            metric_name=None,
+            metric_value=None,
+            value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
+            unit=None,
+            currency=None,
+            raw_record=raw,
+            quality_status="ok" if code_text and delist_date else "quarantine",
+        )
+
     raise ValueError(f"Unsupported market record kind: {kind}")
 
 
@@ -3228,6 +3726,386 @@ def _normalize_twse_securities_borrowing_table(
                 currency=None,
                 raw_record=safe_record,
                 quality_status=quality_status,
+            )
+        )
+    return result
+
+
+TWSE_RWD_NO_DATA_MARKERS = (
+    "很抱歉，沒有符合條件的資料",
+    "查無資料",
+    "沒有符合條件的資料",
+)
+
+
+def _is_twse_rwd_no_data(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    stat = str(payload.get("stat") or "").strip()
+    return any(marker in stat for marker in TWSE_RWD_NO_DATA_MARKERS)
+
+
+def _normalize_twse_exright_table(
+    source: dict[str, Any], payload: Any, observed_date: dt.date,
+) -> list[dict[str, Any]]:
+    """TWSE TWT49U daily ex-right / ex-dividend adjustment factors."""
+    if _is_twse_rwd_no_data(payload):
+        return []
+    if not isinstance(payload, dict) or str(payload.get("stat") or "").upper() != "OK":
+        raise ValueError("TWT49U response is not an OK table")
+    fields = [str(f).strip() for f in (payload.get("fields") or [])]
+    rows = payload.get("data")
+    if not isinstance(rows, list) or not {"資料日期", "股票代號", "除權息前收盤價", "除權息參考價"}.issubset(fields):
+        raise ValueError("TWT49U field layout changed")
+    idx = {name: i for i, name in enumerate(fields)}
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) < len(fields):
+            continue
+        code = str(row[idx["股票代號"]]).strip()
+        if not code:
+            continue
+        effective_date = parse_roc_date(row[idx["資料日期"]])
+        name = str(row[idx.get("股票名稱", idx["股票代號"])]).strip()
+        prev_close = parse_number(row[idx["除權息前收盤價"]])
+        ref_price = parse_number(row[idx["除權息參考價"]])
+        value_plus = parse_number(row[idx["權值+息值"]]) if "權值+息值" in idx else None
+        action = str(row[idx["權/息"]]).strip() if "權/息" in idx else ""
+        adj_factor = (
+            round(ref_price / prev_close, 8)
+            if prev_close is not None and prev_close > 0 and ref_price is not None and ref_price > 0
+            else None
+        )
+        raw_map = dict(zip(fields, row))
+        raw_map["市場別"] = "上市"
+        details = {
+            "market": "上市",
+            "action": action,
+            "prev_close": prev_close,
+            "ref_price": ref_price,
+            "dividend_plus_rights_value": value_plus,
+            "adj_factor": adj_factor,
+        }
+        result.append(
+            _common_record(
+                source,
+                record_key=f"TWSE:exright:{code}:{effective_date}",
+                entity_id=code,
+                event_type="corporate_action_exright",
+                event_time=dt.datetime.combine(effective_date, dt.time.min) if effective_date else None,
+                effective_date=effective_date,
+                title=f"{name or code} {action}".strip(),
+                metric_name="exright_adj_factor",
+                metric_value=adj_factor,
+                value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
+                unit="ratio",
+                currency="TWD",
+                raw_record=raw_map,
+                quality_status="ok" if effective_date and adj_factor is not None else "quarantine",
+            )
+        )
+    return result
+
+
+def _normalize_twse_capital_reduction_table(
+    source: dict[str, Any], payload: Any, observed_date: dt.date,
+) -> list[dict[str, Any]]:
+    """TWSE TWTAUU capital reduction resume-trading adjustment factors."""
+    if _is_twse_rwd_no_data(payload):
+        return []
+    if not isinstance(payload, dict) or str(payload.get("stat") or "").upper() != "OK":
+        raise ValueError("TWTAUU response is not an OK table")
+    fields = [str(f).strip() for f in (payload.get("fields") or [])]
+    rows = payload.get("data")
+    if not isinstance(rows, list) or not {"恢復買賣日期", "股票代號", "停止買賣前收盤價格", "恢復買賣參考價"}.issubset(fields):
+        raise ValueError("TWTAUU field layout changed")
+    idx = {name: i for i, name in enumerate(fields)}
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) < len(fields):
+            continue
+        code = str(row[idx["股票代號"]]).strip()
+        if not code:
+            continue
+        effective_date = parse_roc_date(row[idx["恢復買賣日期"]])
+        name = str(row[idx.get("名稱", idx["股票代號"])]).strip()
+        prev_close = parse_number(row[idx["停止買賣前收盤價格"]])
+        ref_price = parse_number(row[idx["恢復買賣參考價"]])
+        reason = str(row[idx["減資原因"]]).strip() if "減資原因" in idx else ""
+        adj_factor = (
+            round(ref_price / prev_close, 8)
+            if prev_close is not None and prev_close > 0 and ref_price is not None and ref_price > 0
+            else None
+        )
+        raw_map = dict(zip(fields, row))
+        raw_map["市場別"] = "上市"
+        details = {
+            "market": "上市",
+            "reason": reason,
+            "prev_close": prev_close,
+            "ref_price": ref_price,
+            "adj_factor": adj_factor,
+        }
+        result.append(
+            _common_record(
+                source,
+                record_key=f"TWSE:cap_reduction:{code}:{effective_date}",
+                entity_id=code,
+                event_type="corporate_action_capital_reduction",
+                event_time=dt.datetime.combine(effective_date, dt.time.min) if effective_date else None,
+                effective_date=effective_date,
+                title=f"{name or code} 減資恢復買賣（{reason}）".strip(),
+                metric_name="capital_reduction_adj_factor",
+                metric_value=adj_factor,
+                value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
+                unit="ratio",
+                currency="TWD",
+                raw_record=raw_map,
+                quality_status="ok" if effective_date and adj_factor is not None else "quarantine",
+            )
+        )
+    return result
+
+
+def _normalize_twse_sbl_balance_total_table(
+    source: dict[str, Any], payload: Any, allowed_codes: Any, observed_date: dt.date,
+) -> list[dict[str, Any]]:
+    """TWSE TWT72U total securities lending balance (for unsold SBL overhang = TWT72U - TWT93U)."""
+    if not isinstance(payload, dict) or str(payload.get("stat") or "").upper() != "OK":
+        raise ValueError("TWT72U response is not an OK table")
+    fields = [str(f).strip() for f in (payload.get("fields") or [])]
+    rows = payload.get("data")
+    if not isinstance(rows, list) or len(fields) < 9 or fields[0] != "證券代號":
+        raise ValueError("TWT72U field layout changed")
+    if len(rows) > MAX_SOURCE_ROWS:
+        raise ValueError("source row count exceeds limit")
+    effective_date = parse_roc_date(payload.get("date"))
+    if effective_date is None or effective_date > observed_date:
+        raise ValueError("TWT72U has a missing or future data date")
+    allowed = {code for code, _ in (allowed_codes or set())}
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, list) or len(row) < 9:
+            continue
+        code = str(row[0]).strip()
+        if not code or (allowed and code not in allowed):
+            continue
+        if code in seen:
+            continue
+        seen.add(code)
+        prev_bal = parse_number(row[2])
+        borrowed = parse_number(row[3])
+        returned = parse_number(row[4])
+        today_bal = parse_number(row[5])
+        close_px = parse_number(row[6])
+        market_val = parse_number(row[7])
+        mkt_text = str(row[8]).strip()
+        market_label = "上市" if "集中" in mkt_text else ("上櫃" if "櫃" in mkt_text else mkt_text)
+        details = {
+            "market": market_label,
+            "prev_balance_shares": prev_bal,
+            "borrowed_today_shares": borrowed,
+            "returned_today_shares": returned,
+            "total_sbl_balance_shares": today_bal,
+            "close_price": close_px,
+            "balance_market_value_twd": market_val,
+        }
+        raw_map = dict(zip(fields, row))
+        raw_map["市場別"] = market_label
+        result.append(
+            _common_record(
+                source,
+                record_key=f"TWSE:sbl_total:{code}:{effective_date}",
+                entity_id=code,
+                event_type="sbl_total_balance_daily",
+                event_time=dt.datetime.combine(effective_date, dt.time.min),
+                effective_date=effective_date,
+                title=f"{str(row[1]).strip()} {code}".strip(),
+                metric_name="total_sbl_balance_shares",
+                metric_value=today_bal,
+                value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
+                unit="shares",
+                currency="TWD",
+                raw_record=raw_map,
+                quality_status="ok" if today_bal is not None else "quarantine",
+            )
+        )
+    return result
+
+
+def _parse_count_and_limit(text: Any) -> tuple[int | None, int | None]:
+    raw = str(text or "").strip().replace(",", "")
+    m = re.match(r"^(\d+)\s*\((\d+)\)$", raw)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    val = parse_number(raw)
+    return (int(val), None) if val is not None else (None, None)
+
+
+def _normalize_twse_market_breadth_table(
+    source: dict[str, Any], payload: Any, observed_date: dt.date,
+) -> list[dict[str, Any]]:
+    """TWSE MI_INDEX?type=MS live daily market breadth (advancers/limit-up/decliners/limit-down)."""
+    if not isinstance(payload, dict) or str(payload.get("stat") or "").upper() != "OK":
+        raise ValueError("MI_INDEX MS response is not an OK payload")
+    effective_date = parse_roc_date(payload.get("date"))
+    if effective_date is None or effective_date > observed_date:
+        raise ValueError("MI_INDEX MS has a missing or future data date")
+    tables = payload.get("tables") or []
+    breadth_table = None
+    for tbl in tables:
+        if not isinstance(tbl, dict):
+            continue
+        title = str(tbl.get("title") or "")
+        fields = [str(f).strip() for f in (tbl.get("fields") or [])]
+        if "漲跌證券數" in title or fields == ["類型", "整體市場", "股票"]:
+            breadth_table = tbl
+            break
+    if breadth_table is None or not breadth_table.get("data"):
+        raise ValueError("MI_INDEX MS breadth table missing")
+    by_label = {str(r[0]).strip(): r for r in breadth_table["data"] if isinstance(r, list) and len(r) >= 3}
+    stock_up, stock_limit_up = _parse_count_and_limit((by_label.get("上漲(漲停)") or [None, None, None])[2])
+    stock_down, stock_limit_down = _parse_count_and_limit((by_label.get("下跌(跌停)") or [None, None, None])[2])
+    stock_flat, _ = _parse_count_and_limit((by_label.get("持平") or [None, None, None])[2])
+    all_up, all_limit_up = _parse_count_and_limit((by_label.get("上漲(漲停)") or [None, None, None])[1])
+    all_down, all_limit_down = _parse_count_and_limit((by_label.get("下跌(跌停)") or [None, None, None])[1])
+    details = {
+        "market": "上市",
+        "stock_advancers": stock_up,
+        "stock_limit_up": stock_limit_up,
+        "stock_decliners": stock_down,
+        "stock_limit_down": stock_limit_down,
+        "stock_unchanged": stock_flat,
+        "market_advancers": all_up,
+        "market_limit_up": all_limit_up,
+        "market_decliners": all_down,
+        "market_limit_down": all_limit_down,
+    }
+    ratio = (
+        round(stock_up / (stock_up + stock_down) * 100.0, 2)
+        if stock_up is not None and stock_down is not None and (stock_up + stock_down) > 0
+        else None
+    )
+    return [
+        _common_record(
+            source,
+            record_key=f"TWSE:market_breadth:{effective_date}",
+            entity_id="TWSE",
+            event_type="market_breadth_daily",
+            event_time=dt.datetime.combine(effective_date, dt.time.min),
+            effective_date=effective_date,
+            title="集中市場漲跌家數與漲跌停統計",
+            metric_name="stock_advancer_ratio_pct",
+            metric_value=ratio,
+            value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
+            unit="percent",
+            currency=None,
+            raw_record={"date": payload.get("date"), "rows": breadth_table["data"]},
+            quality_status="ok" if stock_up is not None and stock_down is not None else "quarantine",
+        )
+    ]
+
+
+def _normalize_twse_insti_amount_table(
+    source: dict[str, Any], payload: Any, observed_date: dt.date,
+) -> list[dict[str, Any]]:
+    """TWSE BFI82U daily three-institutional buy/sell/net NT$ amounts."""
+    if not isinstance(payload, dict) or str(payload.get("stat") or "").upper() != "OK":
+        raise ValueError("BFI82U response is not an OK table")
+    effective_date = parse_roc_date(payload.get("date"))
+    if effective_date is None or effective_date > observed_date:
+        raise ValueError("BFI82U has a missing or future data date")
+    fields = [str(f).strip() for f in (payload.get("fields") or [])]
+    rows = payload.get("data")
+    if not isinstance(rows, list) or len(fields) < 4 or fields[0] != "單位名稱":
+        raise ValueError("BFI82U field layout changed")
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) < 4:
+            continue
+        investor = str(row[0]).strip()
+        if not investor:
+            continue
+        buy_amt = parse_number(row[1])
+        sell_amt = parse_number(row[2])
+        net_amt = parse_number(row[3])
+        details = {
+            "market": "上市",
+            "investor": investor,
+            "buy_amount_twd": buy_amt,
+            "sell_amount_twd": sell_amt,
+            "net_amount_twd": net_amt,
+        }
+        result.append(
+            _common_record(
+                source,
+                record_key=f"TWSE:insti_amount:{effective_date}:{investor}",
+                entity_id=f"TWSE::{investor}",
+                event_type="market_institutional_amount_daily",
+                event_time=dt.datetime.combine(effective_date, dt.time.min),
+                effective_date=effective_date,
+                title=f"上市三大法人金額｜{investor}",
+                metric_name="institutional_net_amount_twd",
+                metric_value=net_amt,
+                value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
+                unit="TWD",
+                currency="TWD",
+                raw_record=dict(zip(fields, row)),
+                quality_status="ok" if net_amt is not None else "quarantine",
+            )
+        )
+    return result
+
+
+def _normalize_twse_sector_turnover_table(
+    source: dict[str, Any], payload: Any, observed_date: dt.date,
+) -> list[dict[str, Any]]:
+    """TWSE BFIAMU daily sector turnover amount, volume, trades, and index change."""
+    if not isinstance(payload, dict) or str(payload.get("stat") or "").upper() != "OK":
+        raise ValueError("BFIAMU response is not an OK table")
+    effective_date = parse_roc_date(payload.get("date"))
+    if effective_date is None or effective_date > observed_date:
+        raise ValueError("BFIAMU has a missing or future data date")
+    fields = [str(f).strip() for f in (payload.get("fields") or [])]
+    rows = payload.get("data")
+    if not isinstance(rows, list) or len(fields) < 5 or fields[0] != "分類指數名稱":
+        raise ValueError("BFIAMU field layout changed")
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) < 5:
+            continue
+        sector = str(row[0]).strip()
+        if not sector:
+            continue
+        shares = parse_number(row[1])
+        amount = parse_number(row[2])
+        trades = parse_number(row[3])
+        idx_change = parse_number(row[4])
+        details = {
+            "market": "上市",
+            "sector": sector,
+            "shares_traded": shares,
+            "trade_amount_twd": amount,
+            "trade_count": trades,
+            "index_change": idx_change,
+        }
+        result.append(
+            _common_record(
+                source,
+                record_key=f"TWSE:sector_turnover:{effective_date}:{sector}",
+                entity_id=f"TWSE::{sector}",
+                event_type="sector_turnover_daily",
+                event_time=dt.datetime.combine(effective_date, dt.time.min),
+                effective_date=effective_date,
+                title=f"上市類股成交統計｜{sector}",
+                metric_name="sector_turnover_amount_twd",
+                metric_value=amount,
+                value_text=json.dumps(details, ensure_ascii=False, separators=(",", ":")),
+                unit="TWD",
+                currency="TWD",
+                raw_record=dict(zip(fields, row)),
+                quality_status="ok" if amount is not None else "quarantine",
             )
         )
     return result
@@ -3734,6 +4612,20 @@ def fetch_and_normalize(
         return _normalize_twse_securities_borrowing_table(
             source, payload, allowed_stock_market_codes, snapshot_date
         ), response_status
+    if source["config"].get("kind") == "twse_exright_table":
+        return _normalize_twse_exright_table(source, payload, snapshot_date), response_status
+    if source["config"].get("kind") == "twse_capital_reduction_table":
+        return _normalize_twse_capital_reduction_table(source, payload, snapshot_date), response_status
+    if source["config"].get("kind") == "twse_sbl_balance_total_table":
+        return _normalize_twse_sbl_balance_total_table(
+            source, payload, allowed_stock_market_codes, snapshot_date
+        ), response_status
+    if source["config"].get("kind") == "twse_market_breadth_table":
+        return _normalize_twse_market_breadth_table(source, payload, snapshot_date), response_status
+    if source["config"].get("kind") == "twse_insti_amount_table":
+        return _normalize_twse_insti_amount_table(source, payload, snapshot_date), response_status
+    if source["config"].get("kind") == "twse_sector_turnover_table":
+        return _normalize_twse_sector_turnover_table(source, payload, snapshot_date), response_status
     if source["config"].get("kind") == "trading_status":
         return _normalize_trading_status_snapshot(
             source, payload, allowed_stock_market_codes, snapshot_date

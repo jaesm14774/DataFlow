@@ -20,6 +20,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from . import signal_rules
 from .coerce import as_date as _as_date
 from .rule_lifecycle import (
     MIN_DATES_FOR_STATS, REFERENCE_WINDOW_DATES, STATUS_LABELS, newey_west_t,
@@ -116,14 +117,20 @@ def record_shadow_candidates(
 
 
 def compute_pick_outcomes(
-    prices: pd.DataFrame, picks: list[dict[str, Any]], *, horizon: int, min_turnover_ntd: float,
+    prices: pd.DataFrame,
+    picks: list[dict[str, Any]],
+    *,
+    horizon: int,
+    min_turnover_ntd: float,
+    corp_actions: pd.DataFrame | None = None,
 ) -> list[dict[str, Any]]:
     """Settle picks whose exit session exists.
 
     Entry is the close of the session after ``as_of_date`` (the last session on or
     before it when the date is a weekend/holiday, as for announcements) and exit is
-    ``horizon`` sessions later, exactly as in the backtest. The benchmark is the mean return of
-    the 4-digit names that were liquid on the signal date over the same window.
+    ``horizon`` sessions later, exactly as in the backtest. When ``corp_actions`` is
+    provided, returns are computed on total-return backward-adjusted closes so ex-dividend
+    drops during the hold do not distort live excess returns.
     """
 
     if prices.empty or not picks:
@@ -135,6 +142,7 @@ def compute_pick_outcomes(
     sessions = pd.Index(sorted(frame["date"].unique()))
     close = frame.pivot(index="date", columns="code", values="close").reindex(sessions)
     vol = frame.pivot(index="date", columns="code", values="vol").reindex(sessions)
+    ret_close = signal_rules.build_adjusted_close(close, corp_actions)
     liquid = (close * vol * 1000.0).rolling(20, min_periods=15).median() >= min_turnover_ntd
     outcomes: list[dict[str, Any]] = []
     for pick in picks:
@@ -148,20 +156,22 @@ def compute_pick_outcomes(
         code = str(pick["entity_id"])
         entry = close.iloc[entry_pos].get(code)
         exit_ = close.iloc[exit_pos].get(code)
+        adj_entry = ret_close.iloc[entry_pos].get(code)
+        adj_exit = ret_close.iloc[exit_pos].get(code)
         base = {
             "id": pick["id"],
             "entry_date": sessions[entry_pos].date(),
             "exit_date": sessions[exit_pos].date(),
         }
-        if pd.isna(entry) or pd.isna(exit_) or entry <= 0:
+        if pd.isna(entry) or pd.isna(exit_) or entry <= 0 or pd.isna(adj_entry) or pd.isna(adj_exit) or adj_entry <= 0:
             if exit_pos + NO_PRICE_GRACE_SESSIONS < len(sessions):
                 outcomes.append({**base, "status": "no_price"})
             continue
-        universe = (close.iloc[exit_pos] / close.iloc[entry_pos] - 1).clip(-RETURN_CLIP, RETURN_CLIP)
+        universe = (ret_close.iloc[exit_pos] / ret_close.iloc[entry_pos] - 1).clip(-RETURN_CLIP, RETURN_CLIP)
         universe = universe[liquid.iloc[pos] & universe.notna()]
         if universe.empty:
             continue
-        stock_return = float(min(max(exit_ / entry - 1, -RETURN_CLIP), RETURN_CLIP)) * 100.0
+        stock_return = float(min(max(adj_exit / adj_entry - 1, -RETURN_CLIP), RETURN_CLIP)) * 100.0
         universe_mean = float(universe.mean()) * 100.0
         outcomes.append({
             **base, "status": "settled",
@@ -194,6 +204,24 @@ def settle_pending_picks(
     earliest = min(pick["as_of_date"] for pick in picks)
     start = earliest - dt.timedelta(days=45)
     prices = fetch_prices(stock_cursor, today, (today - start).days)
+    corp_actions = None
+    try:
+        ledger_cursor.execute(
+            """
+            SELECT effective_date, entity_id, metric_value
+            FROM source_records
+            WHERE event_type IN ('corporate_action_exright', 'corporate_action_capital_reduction')
+              AND quality_status = 'ok'
+              AND effective_date BETWEEN %s AND %s
+              AND metric_value IS NOT NULL
+            """,
+            (start, today),
+        )
+        ca_rows = ledger_cursor.fetchall()
+        if ca_rows:
+            corp_actions = pd.DataFrame(ca_rows, columns=["date", "code", "adj_factor"])
+    except Exception:
+        corp_actions = None
     outcomes = []
     for horizon in sorted({pick["horizon"] for pick in picks}):
         # each pick settles with the holding period it was recorded under, even if the rule's
@@ -201,6 +229,7 @@ def settle_pending_picks(
         outcomes += compute_pick_outcomes(
             prices, [pick for pick in picks if pick["horizon"] == horizon], horizon=horizon,
             min_turnover_ntd=float(rule["params"]["min_turnover_ntd"]),
+            corp_actions=corp_actions,
         )
     counts = {"settled": 0, "no_price": 0}
     for outcome in outcomes:

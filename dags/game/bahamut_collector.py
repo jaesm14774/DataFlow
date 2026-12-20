@@ -377,7 +377,13 @@ def _clean_post_html(article) -> tuple[str, str, tuple[dict, ...]]:
 
 def parse_thread_page(
     html: str, board_id: str, article_id: str, page_number: int
-) -> tuple[list[ThreadPost], int]:
+) -> tuple[list[ThreadPost], int, int]:
+    """Return (live posts, last page number, count of removed-floor placeholders).
+
+    Floors the author or a moderator deleted render as
+    ``.c-section__main.c-disable.nocontent`` with a ``.floor`` but no article
+    body. A page made only of those is a real, empty page, not markup drift.
+    """
     soup = BeautifulSoup(html, "lxml")
     if "哈啦板" not in _normal_text(soup.title):
         raise ValueError(f"thread {board_id}/{article_id} did not return a recognizable page")
@@ -419,7 +425,12 @@ def parse_thread_page(
             body_text=body_text,
             media_refs=media_refs,
         ))
-    return posts, last_page
+    removed_floors = sum(
+        1
+        for node in soup.select(".c-section__main.nocontent, .c-section__main.c-disable")
+        if node.select_one(".floor") and not node.select_one("article.c-article")
+    )
+    return posts, last_page, removed_floors
 
 
 class BahamutClient:
@@ -1104,10 +1115,33 @@ def _collect_thread_pages(conn, cursor, client: BahamutClient) -> int:
             separator = "&" if "?" in article[6] else "?"
             page_url = f"{article[6]}{separator}page={page}"
             html = client.get_text(page_url)
-            posts, discovered_last_page = parse_thread_page(html, board_id, article_id, page)
-            if not posts:
+            posts, discovered_last_page, removed_floors = parse_thread_page(
+                html, board_id, article_id, page
+            )
+            if not posts and not removed_floors:
                 raise ValueError(f"thread {board_id}/{article_id} page {page} had no top-level posts")
             final_page = page >= discovered_last_page
+            if not posts:
+                # Every floor on this page was deleted at the source: nothing to store,
+                # but the cursor must still advance or the page is refetched every run.
+                now = _now_utc()
+                cursor.execute(
+                    """
+                    UPDATE game_knowledge_articles
+                    SET next_post_page = %s, thread_page_count = %s,
+                        posts_complete = IF(%s, 1, posts_complete),
+                        last_post_page_at = %s, updated_at = %s
+                    WHERE source_key = %s AND board_external_id = %s AND article_external_id = %s
+                    """,
+                    (
+                        page if final_page else page + 1, discovered_last_page,
+                        int(final_page), now, now, SOURCE_KEY, board_id, article_id,
+                    ),
+                )
+                conn.commit()
+                page_count += 1
+                crawled_this_pass += 1
+                continue
             record = {
                 "source_key": SOURCE_KEY,
                 "game_key": article[0],

@@ -1,9 +1,0 @@
-cells tested (buy+avoid tests): 7048; expected false positives at raw p<0.05: 352
-raw buy_pass 3 | BUY (also BH) 0 | raw avoid_pass 123 | AVOID (also BH) 3
-Empty DataFrame
-Columns: [rule, h, base, dim, level, n, dates_is, dates_oos, ex, ex_is, ex_oos, t_net, t_is_net, t_oos_net, yrs_pos_net, win]
-Index: []
-                     rule   h base     dim level      n  dates_is  dates_oos    ex  ex_is  ex_oos  t_net  t_is_net  t_oos_net  t_gross yrs_neg
-2425  short_squeeze_setup  20   xi     ind    航運    450       234         53 -5.47  -5.00   -7.55  -5.07     -3.99      -6.04    -4.57     6/6
-3546   volume_surge_3x_up  20   xm  prerun     低  10398      1556        884 -0.74  -0.75   -0.72  -7.92     -6.75      -4.33    -4.37   11/12
-3594   volume_surge_3x_up  20   xi  prerun     低  10329      1550        884 -0.71  -0.71   -0.72  -8.12     -6.62      -4.77    -4.41   10/12

@@ -20,7 +20,6 @@ class StockCalculateLogic(MySQLConnection):
     """
     股票收集基本邏輯
     """
-    now_time=taipei_now() #將時間變台灣時間
     union_column_name_dict={
         '日期':'資料日期',
         '有價證券代號':'證券代號',
@@ -31,8 +30,20 @@ class StockCalculateLogic(MySQLConnection):
     sql_configure_path=sql_configure_path
     _select_columns=['證券代號','資料日期'] #delete insert時，選的key pair
     _diff_table_name='股票模板_diff'
+
+    @property
+    def now_time(self):
+        override = self.__dict__.get('_now_time')
+        if override is not None:
+            return override
+        return taipei_now()
+
+    @now_time.setter
+    def now_time(self, value):
+        self.__dict__['_now_time'] = value
     
     def __init__(self):
+        self.now_time = taipei_now() #將時間變台灣時間
         super().__init__(self.sql_configure_path)
         self.really_date_sql=f"""
         SELECT DISTINCT 資料日期

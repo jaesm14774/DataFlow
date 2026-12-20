@@ -183,13 +183,18 @@ class StockInternationalCollectProcess(StockCollectLogic):
                         '日經225指數','印度孟買指數', '馬來西亞股市'])]
             
             if len(df)>0:
-                for i in range(0,df.shape[0]):
-                    news_notify.notify(msg='\n名稱:'+df.stock_name.iloc[i]+'\n指數:'+str(df.close.iloc[i])+\
-                                    '\n漲跌幅:'+df.variety.iloc[i]+'\n時間:'+str(df.created_at.iloc[i]))
-                    news_notify.notify(msg='\n\n'+'*'*20)
-                
-                df.loc[:,self._select_columns].to_sql('international_stock_notification',self.engine,
-                                                                            index=0,if_exists='append')
+                lines = ["🌐 **國際主要股市收盤摘要**"]
+                for row in df.itertuples(index=False):
+                    variety = str(row.variety)
+                    arrow = "🔻" if variety.startswith('-') else "🔺"
+                    lines.append(
+                        f"• **{row.stock_name}**：{row.close}（{arrow} {variety}）｜{row.created_at}"
+                    )
+                if news_notify.notify(msg="\n".join(lines)):
+                    df.loc[:,self._select_columns].to_sql(
+                        'international_stock_notification',self.engine,
+                        index=0,if_exists='append'
+                    )
     
     def process(self):
         """

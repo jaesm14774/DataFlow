@@ -37,13 +37,18 @@ class MySQLConnection(_BaseMySQLConnection):
         super().__init__(db_name=DB_NAME, sql_configure_path=sql_configure_path or globals().get('sql_configure_path'))
 
 
+def _resolve_collect_now_time():
+    return (
+        datetime.datetime.strptime(BACKFILL_DATE, '%Y-%m-%d')
+        if BACKFILL_DATE
+        else taipei_now()
+    )
+
+
 class StockCollectLogic(MySQLConnection):
     """
     股票收集基本邏輯
     """
-    now_time=(datetime.datetime.strptime(BACKFILL_DATE, '%Y-%m-%d')
-              if BACKFILL_DATE
-              else taipei_now())
     union_column_name_dict={
         '日期':'資料日期',
         '有價證券代號':'證券代號',
@@ -60,8 +65,20 @@ class StockCollectLogic(MySQLConnection):
     table_name = ''
     insert_count = 0
     delete_count = 0
+
+    @property
+    def now_time(self):
+        override = self.__dict__.get('_now_time')
+        if override is not None:
+            return override
+        return _resolve_collect_now_time()
+
+    @now_time.setter
+    def now_time(self, value):
+        self.__dict__['_now_time'] = value
     
     def __init__(self):
+        self.now_time = _resolve_collect_now_time()
         super().__init__(self.sql_configure_path)
         self.really_date_sql=f"""
         SELECT DISTINCT 資料日期
@@ -95,6 +112,18 @@ class StockCollectLogic(MySQLConnection):
             f'CREATE TABLE IF NOT EXISTS {self._diff_table_name} LIKE 股票模板_diff2'
         )
         self.conn.commit()
+
+    def _reconnect_db(self):
+        """安全重建 MySQL 連線，先釋放舊連線與引擎，不重設 log_record。"""
+        for closer in (
+            lambda: getattr(self, 'conn', None) and self.conn.close(),
+            lambda: getattr(self, 'engine', None) and self.engine.dispose(),
+        ):
+            try:
+                closer()
+            except Exception as e:
+                print(f'[{self.app_name}] 關閉舊 DB 連線時出錯（忽略）| {type(e).__name__}: {e}')
+        MySQLConnection.__init__(self, self.sql_configure_path)
 
     def end(self):
         try:
@@ -840,11 +869,15 @@ class StockDayTradeCollectProcess(StockCollectLogic):
         #上市
         a=requests.get('https://www.twse.com.tw/exchangeReport/TWTB4U?response=csv&date='+time_format+'&selectType=All',
                        timeout=30)
+        a.raise_for_status()
         s=a.text
         p=s.find('證券代號')
+        if p == -1:
+            raise ValueError(f'[當沖資訊-上市] TWTB4U 尚未公布或格式異常 | date={time_format}')
         s=s[p:]
         q=s.find('"備註:"')
-        s=s[:q]
+        if q != -1:
+            s=s[:q]
         s=re.sub(string=s,pattern=r'=|\r+',repl='')
         
         d1=pd.read_csv(StringIO(s))
@@ -861,8 +894,10 @@ class StockDayTradeCollectProcess(StockCollectLogic):
         url = 'https://www.tpex.org.tw/www/zh-tw/intraday/stat'
         col_name = ['證券代號','證券名稱','temp','當日沖銷交易成交股數', '當日沖銷交易買進成交金額','當日沖銷交易賣出成交金額']
 
-        response=requests.post(url, data={'type': 'Daily', 'response': 'json', 'date': time_format}, timeout=30).json()
-        data=response['tables'][1]['data']
+        resp=requests.post(url, data={'type': 'Daily', 'response': 'json', 'date': time_format}, timeout=30)
+        resp.raise_for_status()
+        response=resp.json()
+        data=self._extract_tpex_day_trade_rows(response)
         d2=pd.DataFrame(data, columns=col_name)
         d2.drop(['temp'], axis=1, inplace=True)
         d2['資料日期']=self.really_date.strftime('%Y-%m-%d')
@@ -876,6 +911,24 @@ class StockDayTradeCollectProcess(StockCollectLogic):
             D['資料日期']=D['資料日期'].map(self.make_regular_date_format)
         
         self.result=D
+
+    @staticmethod
+    def _extract_tpex_day_trade_rows(response):
+        tables = response.get('tables') if isinstance(response, dict) else None
+        if not isinstance(tables, list) or not tables:
+            raise ValueError('[當沖資訊-上櫃] 回應缺少 tables 欄位')
+        for table in tables:
+            if not isinstance(table, dict):
+                continue
+            fields = [str(f).strip() for f in (table.get('fields') or [])]
+            if any('證券代號' in f for f in fields) and any('當日沖銷' in f for f in fields):
+                rows = table.get('data') or []
+                if not rows:
+                    raise ValueError('[當沖資訊-上櫃] 當沖明細表為空（可能尚未公布）')
+                return rows
+        if len(tables) > 1 and isinstance(tables[1], dict) and tables[1].get('data'):
+            return tables[1]['data']
+        raise ValueError('[當沖資訊-上櫃] 找不到符合當沖明細結構的表格')
     
     def save(self):
         if len(self.result)>0:
@@ -888,7 +941,7 @@ class StockDayTradeCollectProcess(StockCollectLogic):
         當沖資訊都很晚匯入資料，決定設定retry機制
         """
         retry_time=4*6
-        wailt_time=15*60
+        wait_time=15*60
         count=0
         
         while True:
@@ -901,12 +954,13 @@ class StockDayTradeCollectProcess(StockCollectLogic):
                 if count >= retry_time:
                     break
                 count+=1    
-                time.sleep(wailt_time)
-                super().__init__()
+                time.sleep(wait_time)
         
         try:
             if count >= retry_time:
                 raise AssertionError('當沖資訊收集失敗')
+            if count > 0:
+                self._reconnect_db()
             self.save()
             self.log_process_record()
             
@@ -1933,7 +1987,7 @@ class StockMarginTradeCollectProcess(StockCollectLogic):
                 f'[{self.app_name}] 未收集到任何融資融券資料（來源網頁可能改版或全部請求失敗），拒絕靜默成功'
             )
         self.result=pd.concat(self.result, ignore_index=True)
-        super().__init__()
+        self._reconnect_db()
         self.delete_count,self.insert_count=self.replace_by_keys(self.result,self.table_name,self._diff_table_name,
             ['證券代號','資料日期'],self._select_columns)
 
@@ -2105,7 +2159,7 @@ class StockMonthRevenueCollectProcess(StockCollectLogic):
             self.result=self.result.replace(np.inf,np.nan)
             self.result=self.result.replace(-np.inf,np.nan)
             
-            super().__init__()
+            self._reconnect_db()
             
             self.delete_count,self.insert_count=self.replace_by_keys(self.result,self.table_name,self._diff_table_name,
                 ['證券代號','資料日期'],self._select_columns)

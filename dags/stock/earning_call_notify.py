@@ -13,6 +13,8 @@ class StockEarningCallCollectProcess(StockCollectLogic):
     _diff_table_name='法說會_diff'
     app_name='stock_earning_call'
     domain_url='https://mopsov.twse.com.tw/nas/STR/'
+    market_typeks=('sii', 'otc')
+    market_sleep_seconds=1
 
     revise_time_ch_to_en=staticmethod(roc_to_gregorian_text)
     revise_time_en_to_ch=staticmethod(gregorian_to_roc_text)
@@ -23,15 +25,26 @@ class StockEarningCallCollectProcess(StockCollectLogic):
         else:
             assert len(t) == 10
             return t
-        
-    def get_earnings_call(self,roc_year,roc_month):
+
+    @staticmethod
+    def _normalize_file_url(url_value, domain_url):
+        if url_value is None or (isinstance(url_value, float) and np.isnan(url_value)):
+            return None
+        text = str(url_value).strip()
+        if not text or text == '內容檔案於當日會後公告於公開資訊觀測站':
+            return None
+        if 'http' in text or '當日會後' in text:
+            return text
+        return domain_url + text
+
+    def _fetch_earnings_call_market(self, roc_year, roc_month, typek):
         url='https://mopsov.twse.com.tw/mops/web/t100sb02_1'
         data={
             'encodeURIComponent':'1',
             'step':'1',
             'firstin':'1',
             'off':'1',
-            'TYPEK':'sii',
+            'TYPEK':typek,
             'year':roc_year,
             'month':roc_month,
             'co_id':''
@@ -49,7 +62,7 @@ class StockEarningCallCollectProcess(StockCollectLogic):
                 return pd.DataFrame(columns=['證券代號','證券名稱','資料日期','file_url'])
             raise ValueError(
                 f'[法說會] MOPS 回傳無表格且無查無資料提示（頁面可能改版或被擋）| '
-                f'roc={roc_year}/{roc_month} len={len(raw_text)}'
+                f'typek={typek} roc={roc_year}/{roc_month} len={len(raw_text)}'
             )
 
         expected_columns={'公司代號','公司名稱','召開法人說明會日期','中文檔案','英文檔案'}
@@ -67,7 +80,7 @@ class StockEarningCallCollectProcess(StockCollectLogic):
                 return pd.DataFrame(columns=['證券代號','證券名稱','資料日期','file_url'])
             raise ValueError(
                 f'[法說會] MOPS 表格缺少預期欄位（頁面結構可能變更）| '
-                f'roc={roc_year}/{roc_month} expected={sorted(expected_columns)}'
+                f'typek={typek} roc={roc_year}/{roc_month} expected={sorted(expected_columns)}'
             )
 
         df=df.loc[:,['公司代號','公司名稱','召開法人說明會日期','中文檔案','英文檔案']]
@@ -81,16 +94,31 @@ class StockEarningCallCollectProcess(StockCollectLogic):
             '召開法人說明會日期':'資料日期',
             '中文檔案':'file_url'
         })
+        df['證券代號']=df['證券代號'].astype(str).str.strip()
         df['資料日期']=df['資料日期'].map(self.revise_time_ch_to_en).str.replace('/','-')
         df['資料日期']=df['資料日期'].map(self.extract_correct_time_format)
 
-        df.loc[df.file_url == '','file_url']=df['英文檔案'].tolist()
-        df.loc[df.file_url.isnull(),'file_url']=df['英文檔案'].tolist()
-        df['file_url']=[u if u.find('http') != -1 or u.find('當日會後') != -1 else self.domain_url+u for u in df['file_url']]
-        df.loc[df.file_url == '內容檔案於當日會後公告於公開資訊觀測站','file_url']=None
+        empty_zh=df['file_url'].isnull() | (df['file_url'].astype(str).str.strip() == '')
+        df.loc[empty_zh,'file_url']=df.loc[empty_zh,'英文檔案']
+        df['file_url']=[self._normalize_file_url(u, self.domain_url) for u in df['file_url']]
         df.drop(['英文檔案'],axis=1,inplace=True)
         
-        return df    
+        return df
+
+    def get_earnings_call(self,roc_year,roc_month,typeks=None):
+        """抓取上市（sii）與上櫃（otc）單月法說會清單。"""
+        markets=tuple(typeks) if typeks is not None else self.market_typeks
+        frames=[]
+        for idx, typek in enumerate(markets):
+            if idx > 0 and self.market_sleep_seconds > 0:
+                time.sleep(self.market_sleep_seconds)
+            frame=self._fetch_earnings_call_market(roc_year, roc_month, typek)
+            if frame is not None and not frame.empty:
+                frames.append(frame)
+        if not frames:
+            return pd.DataFrame(columns=['證券代號','證券名稱','資料日期','file_url'])
+        combined=pd.concat(frames, ignore_index=True)
+        return combined.drop_duplicates(subset=['資料日期','證券代號']).reset_index(drop=True)
     
     def collect(self):
         all_code_info=pd.read_sql_query('select * from 全證券代碼相關資料表',self.engine)
@@ -135,21 +163,38 @@ class StockEarningCallCollectProcess(StockCollectLogic):
             return('法說會順利執行')
         
         df=df.reset_index(drop=True)
-        #新增已通知紀錄
-        df.loc[:,self._select_columns].to_sql(self.history_notify_table_name,self.engine,index=0,
-                                         if_exists='append')
-        
-        #Discord notify
+
+        #Discord notify：合併為分批摘要訊息（避免單週 20-40 檔洗版），並附上會後實證提醒
         notify=discord_notifier('新聞即時通', discord_token_path)
-        
-        for i in range(0,df.shape[0]):
-            #法說會
-            m1=(
-                f'\n{df.資料日期.iloc[i]}\n{df.市場別.iloc[i]}\n{df.證券代號.iloc[i]}'
-                f'\n{df.證券名稱.iloc[i]}\n\n{df.file_url.iloc[i]}\n'
-            )
-            
-            notify.notify(msg='\n'+m1)
+        chunks=self._format_notification_chunks(df)
+        all_sent=True
+        for chunk in chunks:
+            if not notify.notify(msg=chunk):
+                all_sent=False
+        if all_sent:
+            # 全部推播成功後才寫入已通知紀錄
+            df.loc[:,self._select_columns].to_sql(self.history_notify_table_name,self.engine,index=0,
+                                             if_exists='append')
+
+    @staticmethod
+    def _format_notification_chunks(df, max_chars=1800):
+        header=(
+            f"📢 **本週新增法說會簡報（上市＋上櫃共 {len(df)} 場）**\n"
+            "⚠️ 歷史實證提醒：台股法說會後 20 日平均落後大盤，簡報供研究參考、勿因會後題材追價。"
+        )
+        chunks=[]
+        current=header
+        for row in df.itertuples(index=False):
+            market=row.市場別 if pd.notna(row.市場別) else '未知'
+            entry=f"\n• `{row.資料日期}` [{market}] **{row.證券代號} {row.證券名稱}**\n  {row.file_url}"
+            if len(current) + len(entry) > max_chars and current != header:
+                chunks.append(current)
+                current="📢 **本週新增法說會簡報（續）**" + entry
+            else:
+                current += entry
+        if current:
+            chunks.append(current)
+        return chunks
                         
     def process(self):
         """

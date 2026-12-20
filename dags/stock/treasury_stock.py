@@ -18,13 +18,21 @@ class StockTreasuryHistoryInfoCollectProcess(StockCollectLogic):
     tmp_table_name='庫藏股_歷史_temp'
     delete_table_name='delete_庫藏股'
     notify_table_name='庫藏股通知'
+    incremental_lookback_years=2
     
     _select_columns=['證券代號','預定買回期間起']
     
     def __init__(self):
         super().__init__()
-        start_date='2000/01/01'
-        self.start_date=datetime.datetime.strptime(start_date,'%Y/%m/%d')
+        self.full_backfill = self.table_row_count(self.table_name) == 0
+        if self.full_backfill:
+            self.start_date=datetime.datetime(2000,1,1)
+        else:
+            # 日常僅抓近 2 年區間（涵蓋所有執行中與新完工庫藏股），避免每天重抓 2000 年至今
+            self.start_date=(self.now_time-relativedelta(years=self.incremental_lookback_years)).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            )
+        self.fetch_window_start = self.start_date
         
     revise_time_ch_to_en=staticmethod(roc_to_gregorian_text)
     revise_time_en_to_ch=staticmethod(gregorian_to_roc_text)
@@ -84,32 +92,32 @@ class StockTreasuryHistoryInfoCollectProcess(StockCollectLogic):
             (2)股權轉換
             (3)維護公司信用及股東權益
             """
-            dat=[]
-            tb=twse_soup.find('form',{'action':'/mops/web/ajax_t35sb01'}).find('table',class_='hasBorder')
-            for r in tb.find_all(class_=re.compile('even|odd')):
-                dat.append(pd.DataFrame([[re.sub(string=s.text,pattern=r'^\s+|\s+$',repl='') for s in r.find_all('td')]],
-                                        columns=col_name,index=[1]))
-            """
-            買回目的統計件數：
-            (1)轉讓股份予員工
-            (2)股權轉換
-            (3)維護公司信用及股東權益
-            """
-            dat2=[]
-            tb=tpex_soup.find('form',{'action':'/mops/web/ajax_t35sb01'}).find('table',class_='hasBorder')
-            for r in tb.find_all(class_=re.compile('even|odd')):
-                dat2.append(pd.DataFrame([[re.sub(string=s.text,pattern=r'^\s+|\s+$',repl='') for s in r.find_all('td')]],
-                                        columns=col_name,index=[1]))
+            def _parse_treasury_table(soup_obj):
+                form = soup_obj.find('form', {'action': '/mops/web/ajax_t35sb01'})
+                if form is None:
+                    return []
+                tb = form.find('table', class_='hasBorder')
+                if tb is None:
+                    return []
+                rows = []
+                for r in tb.find_all(class_=re.compile('even|odd')):
+                    cells = [re.sub(string=s.text, pattern=r'^\s+|\s+$', repl='') for s in r.find_all('td')]
+                    if len(cells) == len(col_name):
+                        rows.append(cells)
+                return rows
 
-            twse=pd.concat(dat)
-            tpex=pd.concat(dat2)
-            R=pd.concat([twse,tpex])
-            result.append(R)
+            dat = _parse_treasury_table(twse_soup)
+            dat2 = _parse_treasury_table(tpex_soup)
+            combined_rows = dat + dat2
+            if combined_rows:
+                result.append(pd.DataFrame(combined_rows, columns=col_name))
             self.start_date=self.start_date+relativedelta(years=10)
             print(f'[庫藏股] 年度區間進度 | 下一輪起={self.start_date.strftime("%Y/%m/%d")} | 目標迄={self.now_time.strftime("%Y/%m/%d")}')
             time.sleep(5)
         
-        result=pd.concat(result)
+        if not result:
+            raise RuntimeError('[庫藏股] MOPS 未回傳任何庫藏股資料，拒絕靜默成功')
+        result=pd.concat(result, ignore_index=True)
         #刪除還在執行的資料(對現有想要的數據沒有幫助，未來更新時，再加入)
         result['預定買回期間迄']=result.預定買回期間迄.map(self.revise_time_ch_to_en).astype('datetime64[ns]')
         result['預定買回期間起']=result.預定買回期間起.map(self.revise_time_ch_to_en).astype('datetime64[ns]')
@@ -119,16 +127,23 @@ class StockTreasuryHistoryInfoCollectProcess(StockCollectLogic):
             
         result=result.replace('',np.nan)
         result=result.drop(['序號'],axis=1)
+        result['證券代號']=result['證券代號'].astype(str).str.strip()
         result=result[~result.duplicated(subset=self._select_columns)].reset_index(drop=True)
         
-        self.notify_result=result[result.是否執行完畢 == 'N']
-        self.history_result=result[result.是否執行完畢 != 'N']
+        self.notify_result=result[result.是否執行完畢 == 'N'].copy()
+        self.history_result=result[result.是否執行完畢 != 'N'].copy()
         
         self.cursor.execute(f'truncate table {self.tmp_table_name}')
         self.conn.commit()
-        self.history_result.loc[:,self._select_columns].to_sql(self.tmp_table_name,self.engine,index=0,
-                                                               if_exists='append')
+        if not self.history_result.empty:
+            self.history_result.loc[:,self._select_columns].to_sql(self.tmp_table_name,self.engine,index=0,
+                                                                   if_exists='append')
         
+        window_clause = (
+            ""
+            if getattr(self, 'full_backfill', True)
+            else f"and tb.預定買回期間起 >= '{self.fetch_window_start.strftime('%Y-%m-%d')}'"
+        )
         find_delete_record_sql=f"""
         select *
         from {self.table_name} tb
@@ -136,8 +151,8 @@ class StockTreasuryHistoryInfoCollectProcess(StockCollectLogic):
             select *
             from {self.tmp_table_name} tb2
             where tb.證券代號=tb2.證券代號 and tb.預定買回期間起=tb2.預定買回期間起
-            
         )
+        {window_clause}
         """
         self.delete_df=pd.read_sql_query(find_delete_record_sql,self.engine)
     
@@ -153,65 +168,146 @@ class StockTreasuryHistoryInfoCollectProcess(StockCollectLogic):
         },index=[1])  
         return temp
     
+    @staticmethod
+    def _build_notification_frame(notify_result, history_record, calc_fn):
+        """以本次新公告的庫藏股為左表合併歷史執行率，確保首次實施庫藏股的公司不會被靜默丟棄。"""
+        if history_record is not None and not history_record.empty:
+            hist = history_record.copy()
+            hist['證券代號'] = hist['證券代號'].astype(str).str.strip()
+            summary = (
+                hist.groupby(['證券代號'])
+                .apply(calc_fn)
+                .reset_index(drop=False)
+                .drop(['level_1'], axis=1, errors='ignore')
+            )
+        else:
+            summary = pd.DataFrame(columns=['證券代號', 'n', 'confidence(%)', 'every_record'])
+
+        left = notify_result.copy()
+        left['證券代號'] = left['證券代號'].astype(str).str.strip()
+        merged = pd.merge(left=left, right=summary, on=['證券代號'], how='left').reset_index(drop=True)
+        return merged
+
+    @staticmethod
+    def _format_buyback_message(row):
+        def _fmt_date(val):
+            if val is None or (isinstance(val, float) and np.isnan(val)):
+                return ''
+            return str(val)[:10]
+
+        n_val = row.get('n')
+        if n_val is None or (isinstance(n_val, float) and np.isnan(n_val)):
+            history_block = "歷史紀錄：首次實施庫藏股（尚無歷史完工紀錄）"
+        else:
+            history_block = (
+                f"歷史紀錄：過往 {int(n_val)} 次｜平均執行率 {row.get('confidence(%)')}%｜"
+                f"歷次 {row.get('every_record')}"
+            )
+        return (
+            f"🏦 **庫藏股公告：{row['公司名稱']}（{row['證券代號']}）**\n"
+            f"• 買回價格區間：{row['買回價格區間最低']} ~ {row['買回價格區間最高']}\n"
+            f"• 預定買回期間：{_fmt_date(row['預定買回期間起'])} ~ {_fmt_date(row['預定買回期間迄'])}\n"
+            f"• {history_block}"
+        )
+
     def notification(self):
         old_notify=pd.read_sql_query(f'select * from {self.notify_table_name}',self.engine).loc[:,self._select_columns]
-        old_notify['預定買回期間起']=old_notify['預定買回期間起'].astype('str')
+        old_notify['預定買回期間起']=old_notify['預定買回期間起'].astype('str').str.slice(0, 10)
+        old_notify['證券代號']=old_notify['證券代號'].astype('str').str.strip()
 
-        self.notify_result['預定買回期間起']=self.notify_result.預定買回期間起.astype('str')
+        self.notify_result=self.notify_result.copy()
+        self.notify_result['證券代號']=self.notify_result['證券代號'].astype('str').str.strip()
+        self.notify_result['預定買回期間起']=self.notify_result.預定買回期間起.astype('str').str.slice(0, 10)
         
-        self.notify_result=self.notify_result[~((self.notify_result.證券代號+self.notify_result.預定買回期間起).isin(old_notify.證券代號+old_notify.預定買回期間起))]
+        self.notify_result=self.notify_result[
+            ~((self.notify_result.證券代號+self.notify_result.預定買回期間起).isin(
+                old_notify.證券代號+old_notify.預定買回期間起
+            ))
+        ].reset_index(drop=True)
         
         if self.notify_result.shape[0] == 0:
             return('庫藏股順利執行')
         
         history_record=pd.read_sql_query(f'select * from {self.table_name}',self.engine)
+        temp_info=self._build_notification_frame(
+            self.notify_result, history_record, self.calculate_old_record_mean
+        )
         
-        summary=history_record.groupby(['公司名稱','證券代號']).apply(self.calculate_old_record_mean) \
-            .reset_index(drop=False).drop(['level_2'],axis=1)
-        
-        temp_info=summary[summary.證券代號.isin(self.notify_result.證券代號)]
-        #存入已通知紀錄
-        self.notify_result.loc[:,['證券代號','公司名稱','預定買回期間起']].to_sql(self.notify_table_name,
-                                                                   self.engine,index=0,if_exists='append')
-        
-        #Discord notify
+        #Discord notify（每檔合併為單則訊息，推播成功後才寫入已通知紀錄）
         notify=discord_notifier('新聞即時通', discord_token_path)
-        
-        temp_info=pd.merge(left=temp_info,right=self.notify_result,
-                           on=['公司名稱','證券代號'],how='left')
-        
-        for col_name in temp_info.columns:
-            temp_info[col_name]=temp_info[col_name].astype('str')
-        
-        for i in range(0,temp_info.shape[0]):
-            #庫藏股資訊
-            m1='\n'+temp_info['公司名稱'].iloc[i]+'('+temp_info['證券代號'].iloc[i]+')'+'庫藏股:'+\
-            '\n'+'價格低->高:'+temp_info['買回價格區間最低'].iloc[i]+'~'+temp_info['買回價格區間最高'].iloc[i]+\
-            '\n'+'區間:'+temp_info['預定買回期間起'].iloc[i]+'~'+temp_info['預定買回期間迄'].iloc[i]
-            
-            notify.notify(msg='\n'+m1)
-            
-            #庫藏股歷史訊息
-            m2='\n\n'+temp_info['公司名稱'].iloc[i]+'('+temp_info['證券代號'].iloc[i]+')'+'歷史紀錄:'+\
-            '\n'+'歷史發行次數:'+temp_info['n'].iloc[i]+\
-            '\n'+'歷史執行百分比(%):'+temp_info['confidence(%)'].iloc[i]+\
-            '\n'+'歷史各別紀錄:'+temp_info['every_record'].iloc[i]
+        sent_indices=[]
+        for i in range(0, temp_info.shape[0]):
+            msg = self._format_buyback_message(temp_info.iloc[i])
+            if notify.notify(msg=msg):
+                sent_indices.append(i)
 
-            notify.notify(msg='\n'+m2)
+        if sent_indices:
+            self.notify_result.iloc[sent_indices].loc[:,['證券代號','公司名稱','預定買回期間起']].to_sql(
+                self.notify_table_name, self.engine, index=0, if_exists='append'
+            )
     
     def save(self):
         if len(self.delete_df)>0:
             self.delete_df=self.delete_df[~self.delete_df.duplicated(subset=['證券代號','預定買回期間起'])]
             
-            self.replace_by_keys(self.delete_df.drop(['id'],axis=1),self.delete_table_name,
+            self.replace_by_keys(self.delete_df.drop(['id'],axis=1,errors='ignore'),self.delete_table_name,
                                  self.delete_table_name+'_diff',['證券代號','預定買回期間起'])
+            for row in self.delete_df.loc[:, self._select_columns].itertuples(index=False):
+                self.cursor.execute(
+                    f"DELETE FROM {self.table_name} WHERE 證券代號 = %s AND 預定買回期間起 = %s",
+                    (row[0], row[1]),
+                )
+            self.conn.commit()
         
         if len(self.history_result)>0:
-            self.cursor.execute(f'truncate table {self.table_name}')
-            self.conn.commit()
-            self.delete_count=-1
-            self.history_result.to_sql(self.table_name,self.engine,index=0,if_exists='append')
-            self.insert_count=len(self.history_result)
+            # 改採增量比對寫入，只替換新增或異動的鍵，保留既有紀錄的 create_time（PIT）
+            window_sql = (
+                f"SELECT * FROM {self.table_name}"
+                if getattr(self, 'full_backfill', True)
+                else f"SELECT * FROM {self.table_name} WHERE 預定買回期間起 >= '{self.fetch_window_start.strftime('%Y-%m-%d')}'"
+            )
+            existing = pd.read_sql_query(window_sql, self.engine)
+            to_upsert = self._select_changed_history_rows(self.history_result, existing)
+            if to_upsert.empty:
+                self.delete_count, self.insert_count = 0, 0
+                return
+            self.delete_count, self.insert_count = self.replace_by_keys(
+                to_upsert, self.table_name, self.tmp_table_name,
+                ['證券代號', '預定買回期間起'], self._select_columns
+            )
+
+    @staticmethod
+    def _select_changed_history_rows(incoming, existing):
+        """回傳相對既有資料屬於新增或欄位值有異動的列，不覆寫未變動的歷史紀錄。"""
+        if existing is None or existing.empty:
+            return incoming.reset_index(drop=True)
+
+        compare_cols = [c for c in incoming.columns if c in existing.columns and c not in {'id', 'create_time'}]
+        def _sig(frame):
+            keys = (
+                frame['證券代號'].astype(str).str.strip()
+                + '|'
+                + pd.to_datetime(frame['預定買回期間起'], errors='coerce').dt.strftime('%Y-%m-%d').fillna('')
+            )
+            payload = frame[compare_cols].copy()
+            for col in compare_cols:
+                if pd.api.types.is_datetime64_any_dtype(payload[col]):
+                    payload[col] = payload[col].dt.strftime('%Y-%m-%d')
+                elif pd.api.types.is_numeric_dtype(payload[col]):
+                    payload[col] = pd.to_numeric(payload[col], errors='coerce').round(6)
+                payload[col] = payload[col].fillna('__NA__').astype(str).str.strip()
+            vals = payload.agg('\x1f'.join, axis=1)
+            return dict(zip(keys, vals))
+
+        old_map = _sig(existing)
+        new_keys = (
+            incoming['證券代號'].astype(str).str.strip()
+            + '|'
+            + pd.to_datetime(incoming['預定買回期間起'], errors='coerce').dt.strftime('%Y-%m-%d').fillna('')
+        )
+        new_map = _sig(incoming)
+        changed_mask = [old_map.get(k) != new_map.get(k) for k in new_keys]
+        return incoming.loc[changed_mask].reset_index(drop=True)
             
     def process(self):
         """

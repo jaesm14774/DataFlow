@@ -157,11 +157,13 @@ flowchart LR
         SR[("source_records\n正規化官方紀錄")]
         SRL[("source_collection_runs /\nsource_registry / source_audit")]
         SIG_T[("market_signal_events /\nmarket_signal_runs /\nmarket_signal_rule_audit")]
+        COND_T[("validated_condition_evaluation\n持股週檢條件的長期證據")]
     end
 
     subgraph DOWN["下游分析、推播與週驗證"]
         MSN["market_signal_notify\n被動 Trigger (盤後/盤中/週末)"]
         PDN["portfolio_data_notify\n被動 Trigger (晨間/盤中)"]
+        PWR["portfolio_weekly_review_notify\n週日 20:00 TPE (建立時暫停)"]
         REVAL["market_signal_revalidate_weekly\n週六 09:00 TPE"]
     end
 
@@ -191,9 +193,16 @@ flowchart LR
     STOCK_DB --> PDN
     PDN --> DC_SIG
 
+    SR --> PWR
+    STOCK_DB --> PWR
+    COND_T --> PWR
+    COND_T -- "法說會後" --> MSN
+    PWR --> DC_SIG
+
     SR --> REVAL
     STOCK_DB --> REVAL
     REVAL --> SIG_T
+    REVAL --> COND_T
 ```
 
 ### 2.3 中文新聞、省錢情報、重磅輿情快訊、PTT 與 YouTube
@@ -391,6 +400,7 @@ flowchart LR
   - 結合 `crawler.source_records` 與 `stock` DB 歷史行情、法人、營收、大戶比，產出每日驗證規則摘要（validated daily digest）與週計分卡並追蹤已發佈訊號的後續報酬。
   - 盤中推播預設關閉（`INTRADAY_PUSH_ENABLED = False`），盤中觸發只寫入影子候選紀錄而不發送 Discord。
   - 注意股／處置股等公告事件**不會由本 DAG 直接推播**，僅寫入資料庫並作為摘要風險背景（個別持股的處置／注意預警改由 `portfolio_data_notify` 推播）。
+  - 摘要的「近期法說會後」提醒讀 `validated_condition_evaluation` 的最新結果，例如「長期20日落後0.9%，至12/21」；條件停列、還沒有驗證結果或讀取失敗時不列。這段文字可能每檔都出現，必須維持簡短，否則摘要會超過 9,000 bytes 而刪減附註或拆成多則。
 - **目的地**：`crawler` DB（`market_signal_events`、`market_signal_runs`、`market_signal_rule_audit` 等）+ Discord `新聞即時通`；失敗告警 → Discord `程式執行狀態`。
 - **稽核結果**：健康。
 
@@ -399,7 +409,13 @@ flowchart LR
 - **狀態**：啟用
 - **排程**：`0 9 * * 6`（`Asia/Taipei` → **週六 09:00 TPE**）
 - **核心邏輯**：每週以全段歷史（採無存活者偏差口徑，合併現役表與 `delete_*` 下市歸檔表）重新驗證所有訊號規則的樣本外表現，依遲滯政策管理規則生命週期（`candidate` / `active` / `suspended`），並結算已到期訊號的實際報酬。
-- **目的地**：`crawler` DB（`market_signal_rule_audit`、`market_signal_outcomes` 等）；失敗告警 → Discord `程式執行狀態`。
+- **第二個任務 `revalidate_review_conditions`**（`dags/source_extension/condition_revalidation.py`）：重新驗證持股週檢的避開／支持條件，與買進規則互不相依，一邊失敗不影響另一邊；同時間只跑一個任務，由買進規則先跑。**成功時不推播**。
+  - 條件：營收成長減速（60 日）、營收離近一年高點最遠與最近（各 60 日）、淨值比偏貴但獲利撐不起來（240 日）、法說會後（20 日）。定義與 `tools/factor_lab` 及 `signal_deepdive_report.md` 第七節相同；要改定義就登記新的條件代號。
+  - 每週以全段歷史重算超額報酬、Newey-West t 值與逐年方向，含 `delete_*` 下市股。重疊持有期會讓 t 值偏大，所以另外隨機打亂公司代號 200 次，以亂數結果不輸給實際值的比例（`placebo_p`，越小越可信）作為判準。
+  - 還原股價：`crawler.validated_condition_price_action` 存證交所／櫃買中心的除權息與減資參考價，首次執行回補 2010 年起（約 5 分鐘），之後每週只更新最近兩年。`source_records` 的同類資料從 2026-12-21 才開始，而且沒有上櫃減資。
+  - 狀態：`listed`（列為正反面）與 `suspended`（停列）。全段歷史方向錯誤或 `placebo_p` > 0.05 才算不合格，連續不合格滿 90 天且新增 60 個以上交易日的成熟訊號才停列；恢復要通過更嚴的完整門檻。近期表現不影響狀態，方向永不翻轉。
+  - 任何來源抓取失敗、股價過舊或歷史筆數變少都直接失敗、不寫入，週檢繼續使用上一次結果並顯示其真實日期。
+- **目的地**：`crawler` DB（`market_signal_rule_audit`、`market_signal_outcomes`、`validated_condition_evaluation` 等）；失敗告警 → Discord `程式執行狀態`。
 - **稽核結果**：健康。
 
 #### `portfolio_data_notify`
@@ -409,6 +425,19 @@ flowchart LR
 - **核心邏輯**：讀取 `stock.持股清單` 已啟用標的，比對 `crawler.source_records` 與 `stock.法說會_首見`，推播個人化持股提醒（重大訊息、月營收異常與顯著減速、股利公告、除權息預告、處置／準處置／注意交易、暫停／恢復交易、內部人事前申報轉讓、董監持股成數不足，以及法說會即將召開會前提醒）。
 - **目的地**：Discord `新聞即時通` + `crawler` DB 通知帳本；失敗告警 → Discord `程式執行狀態`。
 - **稽核結果**：健康。
+
+#### `portfolio_weekly_review_notify`
+- **檔案**：`dags/portfolio_weekly_review_notify.py`（實作位於 `dags/portfolio_weekly_review.py`）
+- **狀態**：**建立時暫停**（`is_paused_upon_creation=True`），啟用後每週多一則推播
+- **排程**：`0 20 * * 0`（`Asia/Taipei` → **週日 20:00 TPE**，首次為 2026-12-27）。之後才啟用時，Airflow 會立刻補跑最近一個週日；手動觸發會用掉當週的發送額度，試看請用下方的預覽指令
+- **核心邏輯**：`portfolio_data_notify` 是「一事件一則」，本 DAG 每週把全部持股合成一次檢查：
+  - 未來 14 天行事曆：除權息、法說會（只取 3 天內仍出現在 MOPS 快照的場次）、處置最後一天、月營收與季報法定期限。不含聯準會、物價指數等總經事件。
+  - 每檔個股先列**反面**，再列支持與「和上次比」。只有長期測試過的條件才算正反面：法說會後、營收成長減速、營收離近一年高點的位置、淨值比偏貴但獲利撐不起來（證據見 [financial_services_adoption.md](./financial_services_adoption.md)）。是否列入、數字與截至日期都讀 `market_signal_revalidate_weekly` 的最新結果（`validated_condition_evaluation`）；停列的條件不再出現，也不會被說成「反面解除」；沒有驗證結果時一律不判讀。後三者以研究時的母體排名（20 日成交值中位數 5,000 萬以上），範圍外的持股明寫不判讀；缺資料、產業同業太少或金融股的營收，也逐檔寫出哪些條件不判讀，不會寫成「沒有命中」。
+  - 處置／注意／內部人申報等列為**官方警示**；財報單季毛利率與營益率、同產業本益比／淨值比中位數、法人 5 日買賣超只當背景，不計分。
+  - 季報數字先對帳（資產＝負債＋權益；季報營收與月營收累計差 2% 以內），對不起來就不判讀。金融保險業月營收含金融資產評價，不判讀。
+- **發送保證**：同一個 ISO 週每一段只發一次（`portfolio_notification_record`），重試只補送失敗的段落；單次請求控制在 9,000 bytes 內。
+- **目的地**：Discord `新聞即時通` + `crawler` DB 通知帳本與 `portfolio_notification_state`；失敗告警 → Discord `程式執行狀態`。
+- **只看不送**：在 worker 容器的 `/opt/airflow/dags` 執行 `python portfolio_weekly_review.py --codes 2330,2454`，不寫入、不推播。
 
 ---
 
@@ -548,4 +577,5 @@ flowchart LR
 | `game_new_releases_collect`<br>`dags/game/new_releases.py` | **巴哈 GNN 誤抓 Google News 連結、4Gamers 抓成「遊戲資訊」、無新資料重推舊表、3 來源吞錯、`success=0`** | 鎖定 `div.GN-lbox2B` 與 `h1.GN-lbox2D`、4Gamers 鎖定 `li a[href*="/news/detail/"]` + `<h3>`、清理 Google Play 繁中 alt、移除 `except: return []`、無新遊戲也清空 `_tmp` 並設 `success=1`；實測 GP 39 / 巴哈 30 / 4Gamers 25 筆全數正確 |
 | `game_pre_registration_collect`<br>`dags/game/pre_registration.py` | **Google Play 標題含雜訊、吞錯假通過、`success=0`** | 補齊標題清理、移除靜默 `except: return []`、設定 `success=1` 並停止吞掉通知例外；實測 GP 60 / QooApp 10 筆 |
 | `stock_collect_everyday_process`、`stock_margin_trade_daily_process`、`stock_collect_weekday_process`<br>`dags/stock/collect_logic.py`、`earning_call_notify.py`、`basic_stock_collect_weekday.py` | 個股成交／融資融券空結果未報錯；法說會改版吞掉 `ValueError`；週六 DAG 非星期六分支未接線 | 補齊空資料 `RuntimeError`、法說會僅在「查無資料」時回空表、接上 `stock_is_weekend_ornot_process >> stock_done` 分支 |
+| `market_signal_notify`<br>`dags/source_extension/digest_context.py` | **「營收年增顯著減速」風險提示從未出現**：SQL 內的 `` `去年同月增減(%)` `` 未跳脫 `%`，pymysql 每次都拋 `ValueError`，又只記在 DEBUG | 改為 `%%`，查詢失敗改記 WARNING；同時排除金融保險業（月營收含金融資產評價，年增率沒有意義）。2026-12-22 對 1,957 檔唯讀實測，157 檔符合條件、金融股 0 檔。該提示只附註在已命中規則的個股下方，不影響選股 |
 | `taiwan_holiday_collect_process`<br>`dags/collect_holiday_info.py` | **目的地不一致**：失敗告警寄到 `程式bug權杖` 而非其他 Airflow DAG 統一的 `程式執行狀態` | 統一改為 `程式執行狀態` |

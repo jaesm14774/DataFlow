@@ -193,3 +193,4 @@ BACKFILL_DATE = '2026-03-16'
 | [docs/factor_lab_report.md](./docs/factor_lab_report.md) | 2026-12-20 無存活者偏差因子與投組回測報告（含 MOPS 月營收補齊前後對照） | 研究快照 |
 | [docs/signal_deepdive_report.md](./docs/signal_deepdive_report.md) | 2026-12-17 推播指標分層深度回測（產業、季節、盤勢與法說會時點複核） | 研究快照 |
 | [docs/stock_signal_gap_analysis.md](./docs/stock_signal_gap_analysis.md) | 2026-11-28 台股訊號缺口盤點與資料歷史深度記錄 | 階段盤點 |
+| [docs/financial_services_adoption.md](./docs/financial_services_adoption.md) | 2026-12-22 `anthropics/financial-services` 評估、採用項目與季報品質因子驗證 | 研究快照 |

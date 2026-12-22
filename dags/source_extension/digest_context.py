@@ -15,6 +15,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from source_extension import condition_revalidation
+
 LOGGER = logging.getLogger(__name__)
 SUBLINE_PREFIX = "└ "
 
@@ -81,7 +83,7 @@ def build_market_regime(
                 regime["taiex_above_ma"] = latest_close >= ma_val
                 regime["taiex_ma_gap_pct"] = round((latest_close / ma_val - 1.0) * 100.0, 1)
     except Exception:
-        LOGGER.debug("market regime index history lookup failed", exc_info=True)
+        LOGGER.warning("market regime index history lookup failed", exc_info=True)
 
     # 2. TWSE official breadth (limit-up / limit-down)
     try:
@@ -104,7 +106,7 @@ def build_market_regime(
                 regime["limit_up"] = bd.get("stock_limit_up")
                 regime["limit_down"] = bd.get("stock_limit_down")
     except Exception:
-        LOGGER.debug("market regime breadth lookup failed", exc_info=True)
+        LOGGER.warning("market regime breadth lookup failed", exc_info=True)
 
     # 3. TAIFEX foreign TX net OI + retail MTX long/short ratio + Put/Call OI ratio
     try:
@@ -160,7 +162,7 @@ def build_market_regime(
                 retail_ratio_pct = (-mtx_inst_net_oi) / total_mtx_oi * 100.0
                 regime["retail_mtx_ratio_pct"] = round(retail_ratio_pct, 1)
     except Exception:
-        LOGGER.debug("market regime TAIFEX futures lookup failed", exc_info=True)
+        LOGGER.warning("market regime TAIFEX futures lookup failed", exc_info=True)
 
     try:
         ledger_cursor.execute(
@@ -180,7 +182,7 @@ def build_market_regime(
         if pcr_row and pcr_row[0] is not None:
             regime["put_call_oi_ratio_pct"] = round(float(pcr_row[0]), 1)
     except Exception:
-        LOGGER.debug("market regime PCR lookup failed", exc_info=True)
+        LOGGER.warning("market regime PCR lookup failed", exc_info=True)
 
     return regime
 
@@ -226,16 +228,35 @@ def format_market_regime_lines(regime: dict[str, Any] | None) -> list[str]:
     return lines
 
 
+def _call_evidence_tag(ledger_cursor) -> str | None:
+    """Tag for a recent earnings call with its latest weekly evidence, or None when it must not count.
+
+    None means the condition is suspended or was never evaluated: without evidence there is nothing to
+    warn about. The changing part stays inside "(" because the weekly review compares the text before it.
+    Keep it short: it can repeat on every line, and a digest over its size budget drops other
+    annotations or is split into more messages.
+    """
+
+    row = condition_revalidation.load_latest(ledger_cursor).get("after_earnings_call")
+    if row is None or row["status"] != condition_revalidation.LISTED:
+        return None
+    excess, through = float(row["excess_pct"]), row["data_through"]
+    return (f"近期法說會後(長期{row['horizon_sessions']}日{'落後' if excess < 0 else '領先'}{abs(excess):.1f}%，"
+            f"至{through.month}/{through.day}{'，觀察中' if row['failing_since'] else ''})")
+
+
 def build_stock_risk_context(
     ledger_cursor,
     stock_cursor,
     codes: list[str],
     as_of_date: dt.date,
+    strict: bool = False,
 ) -> dict[str, list[str]]:
     """Collect hard risk red flags & empirically verified avoid clues per hit stock.
 
     Returns ``{code: [tag1, tag2, ...]}``; empty list entries are omitted.
-    Never alters signal hits or raises.
+    Never alters signal hits. A failed lookup is logged and skipped so it cannot block the daily
+    digest; ``strict=True`` raises instead, for callers that report "no flag" as a finding.
     """
     unique_codes = sorted({str(c).strip() for c in codes if str(c).strip()})
     if not unique_codes:
@@ -279,38 +300,48 @@ def build_stock_risk_context(
                 if c in tags and label and label not in tags[c]:
                     tags[c].append(label)
         except Exception:
-            LOGGER.debug("risk_context source_records lookup failed", exc_info=True)
+            if strict:
+                raise
+            LOGGER.warning("risk_context source_records lookup failed", exc_info=True)
 
     if stock_cursor is not None:
-        # 2. Empirically verified avoid clue: post-earning-call 20d lag (-0.84%, 12/15 yrs neg)
+        # 2. Recent earnings call, only while the weekly revalidation still lists it as an avoid clue
         try:
-            call_start = as_of_date - dt.timedelta(days=28)
-            stock_cursor.execute(
-                f"""
-                SELECT DISTINCT 證券代號
-                FROM 法說會
-                WHERE 證券代號 IN ({placeholders})
-                  AND 資料日期 BETWEEN %s AND %s
-                """,
-                tuple(unique_codes) + (call_start, as_of_date),
-            )
-            for (code,) in stock_cursor.fetchall():
-                c = str(code).strip()
-                if c in tags:
-                    tags[c].append("近期法說會後（歷史20日多落後）")
+            call_tag = _call_evidence_tag(ledger_cursor) if ledger_cursor is not None else None
+            if call_tag:
+                call_start = as_of_date - dt.timedelta(days=28)
+                stock_cursor.execute(
+                    f"""
+                    SELECT DISTINCT 證券代號
+                    FROM 法說會
+                    WHERE 證券代號 IN ({placeholders})
+                      AND 資料日期 BETWEEN %s AND %s
+                    """,
+                    tuple(unique_codes) + (call_start, as_of_date),
+                )
+                for (code,) in stock_cursor.fetchall():
+                    c = str(code).strip()
+                    if c in tags:
+                        tags[c].append(call_tag)
         except Exception:
-            LOGGER.debug("risk_context earning_call lookup failed", exc_info=True)
+            if strict:
+                raise
+            LOGGER.warning("risk_context earning_call lookup failed", exc_info=True)
 
         # 3. Empirically verified avoid clue: severe monthly revenue YoY deceleration
         #    (bottom 20% rev_yoy_acc: -3.3% 240d, t=-5.2)
+        #    Financials are left out: their revenue includes gains and losses on financial assets.
         try:
             rev_start = as_of_date - dt.timedelta(days=180)
             stock_cursor.execute(
                 f"""
-                SELECT 證券代號, 資料日期, `去年同月增減(%)`
+                SELECT 證券代號, 資料日期, `去年同月增減(%%)`
                 FROM 月營收資訊
                 WHERE 證券代號 IN ({placeholders})
                   AND 資料日期 >= %s
+                  AND 證券代號 NOT IN (
+                      SELECT 證券代號 FROM 全證券代碼相關資料表 WHERE TRIM(產業別) = '金融保險業'
+                  )
                 ORDER BY 證券代號, 資料日期 DESC
                 """,
                 tuple(unique_codes) + (rev_start,),
@@ -331,7 +362,9 @@ def build_stock_risk_context(
                     if decel <= -25.0 and latest < 0:
                         tags[c].append(f"營收年增顯著減速({decel:+.0f}pp)")
         except Exception:
-            LOGGER.debug("risk_context monthly_revenue lookup failed", exc_info=True)
+            if strict:
+                raise
+            LOGGER.warning("risk_context monthly_revenue lookup failed", exc_info=True)
 
     return {c: items for c, items in tags.items() if items}
 

@@ -338,6 +338,7 @@ SELECT
     END) AS complete_article_count,
     SUM(CASE
         WHEN a.article_external_id IS NOT NULL
+         AND a.content_status <> 'source_removed'
          AND (a.posts_complete = 0 OR a.content_status <> 'full_text_stored') THEN 1
         ELSE 0
     END) AS pending_article_count

@@ -516,6 +516,41 @@ SCHEMA_STATEMENTS = (
         PRIMARY KEY (rule_id, horizon, signal_date)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     """,
+    # One row per condition of the holdings review and weekly run (condition_revalidation). Kept apart
+    # from validated_rule_*: the digest announces every status change recorded there.
+    """
+    CREATE TABLE IF NOT EXISTS validated_condition_evaluation (
+        condition_key VARCHAR(64) NOT NULL,
+        evaluated_on DATE NOT NULL,
+        status VARCHAR(16) NOT NULL,
+        status_since DATE NOT NULL,
+        failing_since DATE NULL,
+        data_through DATE NOT NULL,
+        signal_from DATE NOT NULL,
+        signal_to DATE NOT NULL,
+        signal_dates INT NOT NULL,
+        horizon_sessions SMALLINT NOT NULL,
+        excess_pct DOUBLE NOT NULL,
+        t_nw DOUBLE NOT NULL,
+        placebo_p DOUBLE NOT NULL,
+        years_agree SMALLINT NOT NULL,
+        years_total SMALLINT NOT NULL,
+        reason VARCHAR(255) NOT NULL,
+        evidence_json LONGTEXT NOT NULL,
+        updated_at DATETIME NOT NULL,
+        PRIMARY KEY (condition_key, evaluated_on)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS validated_condition_price_action (
+        feed VARCHAR(32) NOT NULL,
+        action_date DATE NOT NULL,
+        stock_code VARCHAR(16) NOT NULL,
+        previous_close DOUBLE NOT NULL,
+        reference_price DOUBLE NOT NULL,
+        PRIMARY KEY (feed, action_date, stock_code)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """,
     """
     CREATE TABLE IF NOT EXISTS validated_feed_landing (
         signal_date DATE NOT NULL,

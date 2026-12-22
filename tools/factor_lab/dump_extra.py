@@ -88,6 +88,12 @@ QUERIES = {
         "SELECT 資料日期 d, 證券代號 code, 融資使用率 mu "
         "FROM 融資融券 WHERE 資料日期 >= '2012-01-01' AND 證券代號 REGEXP '^[1-9][0-9]{3}$'"
     ),
+    "industry": (
+        "SELECT TRIM(證券代號) code, TRIM(產業別) industry FROM 全證券代碼相關資料表 "
+        "WHERE 證券代號 REGEXP '^[1-9][0-9]{3}$' UNION "
+        "SELECT TRIM(證券代號), TRIM(產業別) FROM delete_全證券代碼相關資料表 "
+        "WHERE 證券代號 REGEXP '^[1-9][0-9]{3}$'"
+    ),
     "inst_gross": (
         "SELECT 資料日期 d, 證券代號 code, 外資買進股數 fb, 外資賣出股數 fs, "
         "投信買進股數 tb, 投信賣出股數 ts "

@@ -251,7 +251,7 @@ flowchart TD
 flowchart LR
     G_NEW["game_new_releases_collect\n每日 15:00 TPE\n(Google Play + 巴哈 GNN + 4Gamers)"]
     G_PRE["game_pre_registration_collect\n每日 17:00 TPE\n(Google Play + QooApp)"]
-    G_KNOW["game_knowledge_collect\n每 10 分鐘 TPE\n(巴哈哈啦區授權攻略)"]
+    G_KNOW["game_knowledge_collect\n每小時整點 TPE\n(巴哈哈啦區授權攻略)"]
     M101["money101_collect\n每 3 日 02:00 TPE\n(Money101 信用卡)"]
     HOL_DAG["taiwan_holiday_collect_process\n每月 1/18 日 09:00 TPE\n(政府行事曆)"]
 
@@ -527,10 +527,10 @@ flowchart LR
 #### `game_knowledge_collect`
 - **檔案**：`dags/game_knowledge_collect.py`（實作位於 `dags/game/knowledge_*.py`）
 - **狀態**：啟用
-- **排程**：`*/10 * * * *`（`Asia/Taipei` → **每 10 分鐘**）
+- **排程**：`0 * * * *`（`Asia/Taipei` → **每小時整點**）
 - **核心邏輯**：以合規節流預算（每次 ≤50 請求、間隔 5 秒）增量蒐集已授權之巴哈姆特哈啦區遊戲攻略與討論，寫入知識庫資料表與視圖。
 - **目的地**：`game` DB（`game_knowledge_*` 資料表）；失敗告警 → Discord `程式執行狀態`。
-- **稽核結果**：健康（已支援中斷後重試與全刪除樓層頁防誤判）。
+- **稽核結果**：健康（已支援中斷後重試、全刪除樓層頁防誤判，以及文章或分頁 404/410 時略過不中斷）。
 
 #### `money101_collect`
 - **檔案**：`dags/money101.py`（實作位於 `dags/credit_cards/money101_crawler.py`）

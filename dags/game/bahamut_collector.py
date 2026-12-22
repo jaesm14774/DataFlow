@@ -30,6 +30,7 @@ SITEMAP_REFRESH_DAYS = 30
 DIRECTORY_REFRESH_DAYS = 7
 BOARD_ID_RE = re.compile(r"(?:[?&]bsn=)(\d+)")
 THREAD_ID_RE = re.compile(r"(?:[?&]snA=)(\d+)")
+GONE_STATUS_CODES = {404, 410}
 RELEVANT_GUIDE_TERMS = ("攻略", "心得", "教學", "分析", "機制", "玩法")
 GAME_DIRECTORY_ROOTS = {"手機遊戲", "PC", "TV 掌機"}
 ROOT_NAVIGATION_LABELS = {
@@ -1075,6 +1076,20 @@ def _collect_board_indexes(conn, cursor, client: BahamutClient) -> int:
     return page_count
 
 
+def _mark_thread_removed(conn, cursor, board_id: str, article_id: str) -> None:
+    """Take a thread deleted at the source out of the queue without calling it collected."""
+    now = _now_utc()
+    cursor.execute(
+        """
+        UPDATE game_knowledge_articles
+        SET content_status = 'source_removed', last_post_page_at = %s, updated_at = %s
+        WHERE source_key = %s AND board_external_id = %s AND article_external_id = %s
+        """,
+        (now, now, SOURCE_KEY, board_id, article_id),
+    )
+    conn.commit()
+
+
 def _collect_thread_pages(conn, cursor, client: BahamutClient) -> int:
     page_count = 0
     while page_count < MAX_THREAD_PAGES_PER_RUN and client.request_count < MAX_REQUESTS_PER_RUN:
@@ -1088,7 +1103,8 @@ def _collect_thread_pages(conn, cursor, client: BahamutClient) -> int:
             JOIN game_knowledge_boards b
               ON b.source_key = a.source_key AND b.board_external_id = a.board_external_id
             WHERE a.source_key = %s AND a.article_type IN ('guide', 'experience')
-              AND a.posts_complete = 0 AND b.is_enabled = 1
+              AND a.posts_complete = 0 AND a.content_status <> 'source_removed'
+              AND b.is_enabled = 1
             ORDER BY a.last_post_page_at IS NOT NULL, a.last_post_page_at,
                      a.board_external_id, a.article_external_id
             """,
@@ -1114,11 +1130,29 @@ def _collect_thread_pages(conn, cursor, client: BahamutClient) -> int:
             page = int(article[10] or 1)
             separator = "&" if "?" in article[6] else "?"
             page_url = f"{article[6]}{separator}page={page}"
-            html = client.get_text(page_url)
-            posts, discovered_last_page, removed_floors = parse_thread_page(
-                html, board_id, article_id, page
-            )
-            if not posts and not removed_floors:
+            page_gone = False
+            try:
+                html = client.get_text(page_url)
+            except requests.HTTPError as exc:
+                if exc.response is None or exc.response.status_code not in GONE_STATUS_CODES:
+                    raise
+                print(f"thread {board_id}/{article_id} page {page} is gone "
+                      f"(HTTP {exc.response.status_code}); skipping it")
+                if page == 1:
+                    _mark_thread_removed(conn, cursor, board_id, article_id)
+                    page_count += 1
+                    crawled_this_pass += 1
+                    continue
+                # Page 1 can stay readable and still link a later page that is gone:
+                # keep the posts already stored and move past the missing page.
+                page_gone = True
+                posts, removed_floors = [], 0
+                discovered_last_page = int(article[11] or page)
+            else:
+                posts, discovered_last_page, removed_floors = parse_thread_page(
+                    html, board_id, article_id, page
+                )
+            if not posts and not removed_floors and not page_gone:
                 raise ValueError(f"thread {board_id}/{article_id} page {page} had no top-level posts")
             final_page = page >= discovered_last_page
             if not posts:

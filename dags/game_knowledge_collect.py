@@ -12,7 +12,7 @@ from game.knowledge_ingest import ensure_schema_and_catalog, ingest_authorized_p
 @dag(
     dag_id="game_knowledge_collect",
     description="Discover game boards and collect rights-authorized guide content",
-    schedule="*/10 * * * *",
+    schedule="0 * * * *",
     start_date=pendulum.datetime(2026, 11, 1, tz="Asia/Taipei"),
     catchup=False,
     is_paused_upon_creation=False,

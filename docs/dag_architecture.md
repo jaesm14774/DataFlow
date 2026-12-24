@@ -397,10 +397,10 @@ flowchart LR
 - **狀態**：啟用
 - **排程**：`None`（由 `source_extension_collect_after_close`、`intraday`、`weekend` 觸發）
 - **核心邏輯**：
-  - 結合 `crawler.source_records` 與 `stock` DB 歷史行情、法人、營收、大戶比，產出每日驗證規則摘要（validated daily digest）與週計分卡並追蹤已發佈訊號的後續報酬。
+  - 結合 `crawler.source_records` 與 `stock` DB 歷史行情、法人、營收、大戶比，產出每日驗證規則摘要（validated daily digest）並追蹤已發佈訊號的後續報酬。摘要版面固定精簡：同一件事只說一次，不附免責提醒、券商分點、大盤情緒與週計分卡。
   - 盤中推播預設關閉（`INTRADAY_PUSH_ENABLED = False`），盤中觸發只寫入影子候選紀錄而不發送 Discord。
   - 注意股／處置股等公告事件**不會由本 DAG 直接推播**，僅寫入資料庫並作為摘要風險背景（個別持股的處置／注意預警改由 `portfolio_data_notify` 推播）。
-  - 摘要的「近期法說會後」提醒讀 `validated_condition_evaluation` 的最新結果，例如「長期20日落後0.9%，至12/21」；條件停列、還沒有驗證結果或讀取失敗時不列。這段文字可能每檔都出現，必須維持簡短，否則摘要會超過 9,000 bytes 而刪減附註或拆成多則。
+  - 摘要的「⚠️法說會後」標記依 `validated_condition_evaluation` 的最新結果決定列不列；條件停列、還沒有驗證結果或讀取失敗時不列。括號裡的數字只出現在持股週檢，不放進摘要。
 - **目的地**：`crawler` DB（`market_signal_events`、`market_signal_runs`、`market_signal_rule_audit` 等）+ Discord `新聞即時通`；失敗告警 → Discord `程式執行狀態`。
 - **稽核結果**：健康。
 

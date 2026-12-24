@@ -8596,7 +8596,7 @@ def _build_validated_daily_digest(
     Rule statuses come from the weekly revalidation (database first, JSON seed as the
     fallback). With a ledger connection it also records every rule's hits (candidates as
     never-shown shadow picks), settles matured picks and appends the live tracking lines
-    (plus the weekly scorecard on Fridays), so the backtest promise is always shown next
+    so the backtest promise is always shown next
     to what actually happened.
     """
 
@@ -8605,7 +8605,6 @@ def _build_validated_daily_digest(
         raise RuntimeError("daily digest needs an as-of date")
     stock_conn = stock_cursor = stock_engine = None
     tracking_embeds: list[dict[str, Any]] = []
-    market_regime: dict[str, Any] = {}
     risk_context: dict[str, list[str]] = {}
     try:
         stock_conn, stock_cursor, stock_engine = _open_stock_connection()
@@ -8616,9 +8615,6 @@ def _build_validated_daily_digest(
         names = validated_signals.fetch_names(stock_cursor, as_of_date)
         # Annotation only (never changes hits or ranking); it cannot raise.
         flow = flow_context.build_flow_context(stock_cursor, inputs, states, detection, as_of_date)
-        market_regime = digest_context.build_market_regime(
-            ledger_cursor, stock_cursor, as_of_date, daily_run=daily_run,
-        )
         shown_codes = [
             hit["code"]
             for state in validated_signals.active_rules(states)
@@ -8652,7 +8648,6 @@ def _build_validated_daily_digest(
         transitions=rule_revalidation.recent_transitions(ledger_cursor, as_of_date),
         evidence_as_of=max(evaluated) if evaluated else None,
         flow_context=flow,
-        market_regime=market_regime,
         risk_context=risk_context,
     )
     return message, embeds, str(detection.get("status")), str(registry.get("version"))
@@ -8791,18 +8786,10 @@ def _update_validated_tracking(
                 for state in active
             ]
             embeds.append({
-                "title": "上線後成績（短期參考，不是回測）",
-                "description": "\n".join([*lines, validated_tracking.LIVE_REFERENCE_NOTE]),
+                "title": "上線後成績（已扣成本）",
+                "description": "\n".join(lines),
                 "color": 0x16A085,
             })
-        if as_of_date.weekday() == 4:
-            policy_start = dt.date.fromisoformat(
-                str(registry.get("policy_started_on") or as_of_date.isoformat())
-            )
-            card = validated_tracking.weekly_scorecard(
-                ledger_cursor, today=as_of_date, policy_start=policy_start, rules=states,
-            )
-            embeds.append(validated_tracking.scorecard_embed(card, states))
         if failed_rules:
             embeds.insert(0, {
                 "title": "上線追蹤暫時無法更新",

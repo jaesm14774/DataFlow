@@ -140,12 +140,11 @@ def test_digest_renders_market_regime_and_risk_avoid_sublines():
         detection,
         states,
         names={"2330": "台積電"},
-        market_regime=regime,
         risk_context={"2330": ["準處置預警", "近期法說會後（歷史20日多落後）"]},
     )
     full_text = msg + "".join(e["title"] + e["description"] for e in embeds)
-    assert "散戶小台多空比" in full_text
-    assert "└ ⚠️ 避雷提醒：準處置預警；近期法說會後（歷史20日多落後）" in full_text
+    assert "散戶小台多空比" not in full_text  # futures sentiment is not part of the push
+    assert "⚠️準處置預警、法說會後" in full_text and "歷史20日" not in full_text
 
 
 def test_portfolio_alerts_new_risk_governance_and_deceleration_rules(monkeypatch):

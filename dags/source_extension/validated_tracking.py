@@ -2,8 +2,8 @@
 
 Backtests are only a promise. This module records every name a rule produced (shown or
 not), settles each one after the rule's holding period against the same-day
-liquid-universe mean (the yardstick used in the research), and builds a weekly scorecard
-so each change to the push policy can be judged by evidence:
+liquid-universe mean (the yardstick used in the research). It can also build a weekly
+scorecard (not currently pushed) so each change to the push policy can be judged by evidence:
 
 * 洗版   : Discord messages per week, before vs after the policy started
 * 送達   : messages whose delivery failed (for example HTTP 413)
@@ -341,17 +341,8 @@ def tracking_line(summary: dict[str, Any], rule: dict[str, Any]) -> str:
 
     label = rule.get("label") or rule["id"]
     if not summary["settled"]:
-        return (
-            f"・{label}：已記錄 {summary['pending']} 檔，持有滿 {rule['horizon_sessions']} 個交易日後結算；"
-            "目前還沒有實際成績。"
-        )
-    text = (
-        f"・{label}：上線至今 {summary['dates']} 個訊號日、{summary['settled']} 檔，"
-        f"平均比同期全市場 {summary['mean_excess_pct']:+.2f}%（扣成本 {summary['mean_excess_after_cost_pct']:+.2f}%）"
-    )
-    if summary.get("t_nw") is not None:
-        text += f"，t={summary['t_nw']:.1f}"
-    return text + "。"
+        return f"・{label}：還沒有滿 {rule['horizon_sessions']} 個交易日的成績"
+    return f"・{label}：{summary['settled']} 檔，比全市場 {summary['mean_excess_after_cost_pct']:+.2f}%"
 
 
 def shadow_line(summary: dict[str, Any]) -> str:

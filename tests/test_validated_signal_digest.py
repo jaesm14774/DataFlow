@@ -61,15 +61,15 @@ def test_missing_prices_say_not_ready_never_no_signal():
     message, embeds = _digest(_states(), detection)
     text = _text(message, embeds)
     assert "價格資料尚未更新" in text
-    assert "今日沒有符合" not in text
+    assert "沒有股票符合" not in text
 
 
 def test_quiet_day_is_one_plain_line_not_a_failure():
     message, embeds = _digest(_states(), _detection({}))
     titles = [e["title"] for e in embeds]
-    assert "今日沒有符合推播中規則的股票" in titles
+    assert "今天沒有股票符合條件" in titles
     assert "未能產出" not in _text(message, embeds)
-    assert "推播中規則的訊號 0 檔" in message
+    assert "選出 0 檔" in message
 
 
 def test_a_rule_whose_feed_is_late_is_reported_as_waiting_not_as_no_hit():
@@ -77,23 +77,23 @@ def test_a_rule_whose_feed_is_late_is_reported_as_waiting_not_as_no_hit():
     detection["rules"]["breakout_60d_volume"] = {"status": "data_not_ready", "missing_feeds": ["price"], "hits": []}
     message, embeds = _digest(_states(), detection)
     text = _text(message, embeds)
-    assert "今天不判斷，不代表沒有訊號" in text
-    assert "今日沒有符合" not in text
+    assert "不代表沒有訊號" in text
+    assert "沒有股票符合" not in text
 
 
-def test_digest_states_long_term_evidence_and_labels_the_recent_quarter_as_reference():
+def test_digest_states_long_term_evidence_once_without_stacked_reminders():
     hits = _hits(12)
     message, embeds = _digest(
         _states(), _detection({"breakout_60d_volume": hits}),
         names={h["code"]: "測試公司" * 3 for h in hits}, evidence_as_of=dt.date(2026, 11, 14),
     )
     text = _text(message, embeds)
-    assert "目前長期證據（截至 2026-11-14）" in text
+    assert "歷史成績（已扣成本，截至 2026-11-14）" in text
     assert "通過驗證" not in text  # status is a standing long-term record, not a one-off pass
-    assert "最近一季" in text and "不影響規則去留" in text
+    for noise in ("最近一季", "參考", "明牌", "投資建議"):
+        assert noise not in text
     assert sum(1 for h in hits if f"**{h['code']} " in text) == 5
     assert "另有 7 檔" in text
-    assert "不是明牌" in text and "不構成投資建議" in text
     assert "+0.17%" in text  # the after-cost edge is disclosed, not just the headline
     assert market_signals._discord_request_size(message, embeds) <= market_signals.DISCORD_REQUEST_BYTE_LIMIT
     assert len(market_signals._split_discord_embed_batches(message, embeds)) == 1
@@ -105,7 +105,7 @@ def test_only_active_rules_can_push_names():
     message, embeds = _digest(states, _detection({rule.id: hits for rule in signal_rules.RULES}))
     text = _text(message, embeds)
     assert "1000" not in text and "目前沒有推播中的規則" in text
-    assert "推播中規則的訊號 0 檔" in message
+    assert "選出 0 檔" in message
 
 
 def test_a_suspended_rule_stops_pushing_immediately():

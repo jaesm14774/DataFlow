@@ -96,7 +96,7 @@ def test_every_hit_is_recorded_with_rank_and_only_top_names_marked_shown():
 
 def test_tracking_line_says_there_is_no_result_before_any_pick_settles():
     line = validated_tracking.tracking_line(validated_tracking.summarize_by_date([], 10, pending=12), RULE)
-    assert "12" in line and "還沒有實際成績" in line
+    assert "還沒有滿" in line and "成績" in line and "%" not in line
 
 
 def _days(count, mean, per_day=3, start=dt.date(2026, 1, 5)):
@@ -108,7 +108,8 @@ def test_a_short_bad_live_record_never_recommends_stopping_a_rule():
     line = validated_tracking.tracking_line(summary, RULE)
     assert summary["dates"] == 8 and summary["settled"] == 80
     assert "停用" not in line and "建議" not in line
-    assert "-3.00%" in line  # the number is shown honestly, just never turned into a verdict
+    expected = f"{summary['mean_excess_after_cost_pct']:+.2f}%"
+    assert expected in line and "80 檔" in line  # shown honestly, just never turned into a verdict
     assert "由每週的長期驗證決定" in validated_tracking.LIVE_REFERENCE_NOTE
 
 

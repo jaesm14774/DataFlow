@@ -1,8 +1,9 @@
-"""Supplementary chip-flow context (三大法人 + 券商分點) shown under each digest hit.
+"""Supplementary chip-flow context (三大法人 + 券商分點) for stocks in the digest.
 
 This is *annotation only*: it never changes which stocks a rule selects or how they are
 ordered, and none of the thresholds below has been validated against forward returns.
-The digest labels it that way. It exists because a single "外資 5 日買超" number hides
+The daily digest shows only the three institution figures; broker details are computed
+but not displayed. The broker view exists because a single "外資 5 日買超" number hides
 things a reader needs to see:
 
 * 投信 and 自營商 may be selling while 外資 buys (or the reverse);
@@ -333,10 +334,11 @@ def broker_lines(info: dict[str, Any], market: str) -> list[str]:
 
 
 def brief_institution_line(info: dict[str, Any]) -> str:
-    """The shortest form that still shows all three institutions (used when the digest is tight)."""
+    """The digest form: the three net figures only; units are stated once by ``UNIT_NOTE``."""
 
-    return (f"法人 {info['window']} 日：外資 {_lots(info['foreign_lots'])}／投信 {_lots(info['trust_lots'])}"
-            f"／自營 {_lots(info['dealer_lots'])} 張")
+    coverage = "" if info["days"] >= info["window"] else f"（僅 {info['days']} 日）"
+    return (f"外資 {_lots(info['foreign_lots'])}／投信 {_lots(info['trust_lots'])}"
+            f"／自營 {_lots(info['dealer_lots'])}{coverage}")
 
 
 def context_lines(ctx: dict[str, Any] | None, detail: str) -> list[str]:
@@ -354,13 +356,9 @@ def context_lines(ctx: dict[str, Any] | None, detail: str) -> list[str]:
     return [f"{SUBLINE_PREFIX}{line}" for line in lines]
 
 
-SUBLINE_PREFIX = "　└ "
-DISCLAIMER = (
-    "「└」開頭的法人與券商分點附註只是輔助資訊：沒有經過長期驗證，不影響規則命中與排序；"
-    "分點資料只有上市、隔天才收、不是每檔每天都有，每行都標明涵蓋哪幾天。"
-)
-SAME_AS_ABOVE = f"{SUBLINE_PREFIX}籌碼附註同上"
-DISCLAIMER_INST_ONLY ="「└」開頭的法人附註只是輔助資訊：沒有經過長期驗證，不影響規則命中與排序。"
+SUBLINE_PREFIX = "　"
+UNIT_NOTE = f"股票下面那行：近 {WINDOW_SESSIONS} 日法人買賣超（張）"
+SAME_AS_ABOVE = f"{SUBLINE_PREFIX}法人數字同上"
 
 
 # -------------------------------------------------------------------- loading

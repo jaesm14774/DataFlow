@@ -1,4 +1,5 @@
-"""Market-regime and per-stock risk/avoid context for the daily validated digest.
+"""Per-stock risk/avoid context for the daily validated digest, plus market-regime helpers
+that the digest does not currently display.
 
 All outputs here are strictly informational annotations (never modifying rule hit
 definitions or selection criteria). Every database lookup is best-effort so a missing
@@ -10,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import re
 from typing import Any
 
 import numpy as np
@@ -18,7 +20,6 @@ import pandas as pd
 from source_extension import condition_revalidation
 
 LOGGER = logging.getLogger(__name__)
-SUBLINE_PREFIX = "└ "
 
 
 def _safe_json(text: Any) -> dict[str, Any]:
@@ -369,7 +370,12 @@ def build_stock_risk_context(
     return {c: items for c, items in tags.items() if items}
 
 
-def risk_subline(tags: list[str] | None) -> str | None:
+def risk_note(tags: list[str] | None) -> str:
+    """The flags of one stock in their shortest form, without the bracketed detail."""
+
     if not tags:
-        return None
-    return f"{SUBLINE_PREFIX}⚠️ 避雷提醒：{'；'.join(tags)}"
+        return ""
+    short = [re.split(r"[(（]", tag)[0].removeprefix("近10日") for tag in tags]
+    # a halt in the last 10 days is not a halt today, so that one keeps its 近期
+    short = [tag if tag == "近期暫停交易" else tag.removeprefix("近期") for tag in short]
+    return "⚠️" + "、".join(short)

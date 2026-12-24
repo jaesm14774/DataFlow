@@ -233,10 +233,6 @@ def test_sublines_are_never_split_away_from_their_stock_row():
     assert "\n".join(p["description"] for p in parts) == "\n".join(lines)
 
 
-def test_inst_only_digest_does_not_mention_broker_lines_in_its_disclaimer():
-    assert "分點" in fc.DISCLAIMER and "分點" not in fc.DISCLAIMER_INST_ONLY
-
-
 def test_context_lines_respect_the_detail_level():
     ctx = {"market": "上市",
            "institution": fc.institution_context(CODE, D, {(CODE, D[0]): (500_000.0, 0.0, 0.0)}, _volume()),
@@ -345,16 +341,16 @@ def _real_context():
     return fc.build_flow_context(cursor, {"price": _price()}, states, detection, D[-1])
 
 
-def test_digest_shows_trust_and_broker_lines_for_the_stock_and_labels_them_unvalidated():
+def test_digest_shows_one_institution_line_and_no_broker_detail_even_on_a_light_day():
     hits = [{"code": CODE, "close": 193.0, "day_return_pct": 0.5, "metric": 440.1}]
     message, embeds = validated_signals.build_validated_digest(
         AS_OF, validated_signals.load_registry(), _digest_detection({"foreign_buy_5d_top": hits}),
         _digest_states(("foreign_buy_5d_top",)), {CODE: "潤弘"}, flow_context=_real_context(),
     )
     text = message + "".join(e["title"] + "\n" + e["description"] for e in embeds)
-    assert "**2597 潤弘**｜收 193｜今日 +0.5%｜外資 5 日買超占 20 日均量 440.1%" in text
-    assert "　└ 法人" in text and "投信" in text and "　└ 分點（" in text and "大買" in text
-    assert "沒有經過長期驗證" in text and "不影響規則命中與排序" in text
+    assert "**2597 潤弘**　193（+0.5%）" in text
+    assert text.count(fc.UNIT_NOTE) == 1 and "投信 +" in text
+    assert "分點" not in text and "大買" not in text
 
 
 def test_digest_is_unchanged_without_a_flow_context():
@@ -364,7 +360,7 @@ def test_digest_is_unchanged_without_a_flow_context():
     plain = validated_signals.build_validated_digest(*args)
     empty = validated_signals.build_validated_digest(*args, flow_context={"codes": {}})
     assert plain == empty
-    assert "　└" not in "".join(e["description"] for e in plain[1])
+    assert fc.UNIT_NOTE not in "".join(e["description"] for e in plain[1])
 
 
 def test_a_flow_failure_adds_one_notice_and_the_signal_list_still_goes_out():
@@ -374,8 +370,8 @@ def test_a_flow_failure_adds_one_notice_and_the_signal_list_still_goes_out():
         _digest_states(("foreign_buy_5d_top",)), {CODE: "潤弘"}, flow_context={"codes": {}, "error": "RuntimeError: x"},
     )
     titles = [e["title"] for e in embeds]
-    assert "籌碼補充資料暫時無法取得" in titles and "訊號：外資 5 日買超強度居前 5%" in titles
-    assert "　└" not in "".join(e["description"] for e in embeds)
+    assert "籌碼補充資料暫時無法取得" in titles and "外資 5 日買超強度居前 5%" in titles
+    assert fc.UNIT_NOTE not in "".join(e["description"] for e in embeds)
 
 
 def test_heavy_digests_drop_annotations_before_they_drop_stock_names():
@@ -392,9 +388,8 @@ def test_heavy_digests_drop_annotations_before_they_drop_stock_names():
     full_msg, full_embeds = validated_signals.build_validated_digest(AS_OF, registry, detection, states, names, flow_context=flow)
     bare_msg, bare_embeds = validated_signals.build_validated_digest(AS_OF, registry, detection, states, names)
     full_text = "".join(e["description"] for e in full_embeds)
-    # 4 rules x 5 names with full annotations cannot fit one request: the broker lines shrink to
-    # the brief institution line, but no annotation is dropped and no stock name is cut for them.
-    assert "　└ 分點" not in full_text and "　└ 法人" in full_text and "投信 +400" in full_text
+    # 4 rules x 5 names: one institution line per stock, and no stock name is cut to fit.
+    assert "分點" not in full_text and "投信 +400" in full_text
     for code in codes:
         assert full_text.count(f"**{code} ") >= sum(1 for e in bare_embeds if f"**{code} " in e["description"])
     assert all(len(e["description"]) <= validated_signals.EMBED_MAX_CHARS for e in full_embeds)
@@ -408,7 +403,7 @@ def test_the_same_stock_under_two_rules_is_annotated_once():
         _digest_states(rules), {CODE: "潤弘"}, flow_context=_real_context(),
     )
     text = "".join(e["description"] for e in embeds)
-    assert text.count("　└ 法人") == 1 and text.count(fc.SAME_AS_ABOVE) == 1
+    assert text.count("　外資 ") == 1 and text.count(fc.SAME_AS_ABOVE) == 1
     assert text.count(f"**{CODE} 潤弘**") == 2  # both rule rows still list the stock
 
 
@@ -416,7 +411,7 @@ def test_the_brief_form_keeps_all_three_institutions_in_one_short_line():
     info = fc.institution_context(CODE, D, {(CODE, D[0]): (2_571_000.0, 312_000.0, -14_000.0)}, _volume())
     ctx = {"market": "上市", "institution": info, "broker": None}
     lines = fc.context_lines(ctx, "brief")
-    assert len(lines) == 1 and "外資 +2,571／投信 +312／自營 -14 張" in lines[0]
+    assert len(lines) == 1 and "外資 +2,571／投信 +312／自營 -14" in lines[0]
     assert len(lines[0]) < len(fc.context_lines(ctx, "inst")[0])
 
 
@@ -453,4 +448,4 @@ def test_a_light_digest_keeps_every_annotation():
         _digest_states(("foreign_buy_5d_top",)), {CODE: "潤弘"}, flow_context=_real_context(),
     )
     text = "".join(e["description"] for e in embeds)
-    assert text.count("　└ 法人") == 1 and text.count("　└ 分點（") == 1
+    assert text.count("　外資 ") == 1 and "分點" not in text

@@ -186,7 +186,7 @@ class StockInternationalCollectProcess(StockCollectLogic):
                 lines = ["🌐 **國際主要股市收盤摘要**"]
                 for row in df.itertuples(index=False):
                     variety = str(row.variety)
-                    arrow = "🔻" if variety.startswith('-') else "🔺"
+                    arrow = "🔴▼" if variety.startswith('-') else "🟢▲"
                     lines.append(
                         f"• **{row.stock_name}**：{row.close}（{arrow} {variety}）｜{row.created_at}"
                     )

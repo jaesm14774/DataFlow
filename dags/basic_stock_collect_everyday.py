@@ -3,6 +3,7 @@ from datetime import time as datetime_time
 from airflow import DAG
 from airflow.operators.python import PythonOperator,BranchPythonOperator
 from airflow.operators.dummy_operator import DummyOperator
+from airflow.sensors.python import PythonSensor
 from airflow.sensors.time_sensor import TimeSensor
 from airflow.utils.edgemodifier import Label
 
@@ -86,13 +87,6 @@ with DAG(
         on_failure_callback=notify.task_custom_failure_function
     )
 
-    stock_broker_inout_tpex_trigger_insert_process = PythonOperator(
-        task_id='stock_broker_inout_tpex_trigger_insert',
-        python_callable=broker_inout_tpex_trigger_insert,
-        dag=dag,
-        on_failure_callback=notify.task_custom_failure_function
-    )
-    
     stock_all_code_standard_metric_collect_process = PythonOperator(
         task_id='stock_all_code_standard_metric_collect',
         python_callable=all_code_standard_metric_collect,
@@ -100,9 +94,14 @@ with DAG(
         on_failure_callback=notify.task_custom_failure_function
     )    
 
-    stock_day_trade_collect_process = PythonOperator(
+    # 當沖資料約 20:00 才公布：每 15 分鐘看一次，等待期間不佔 worker。
+    stock_day_trade_collect_process = PythonSensor(
         task_id='stock_day_trade_collect',
         python_callable=day_trade_collect,
+        mode='reschedule',
+        poke_interval=15*60,
+        timeout=6*60*60,
+        retries=6,  # 等待橫跨整個晚上，短暫的連線問題不該用光重試次數
         dag=dag,
         on_failure_callback=notify.task_custom_failure_function
     )
@@ -153,9 +152,7 @@ with DAG(
     stock_three_main_investor_collect_process >> [stock_twse_all_code_daily_deal_info_collect_process,
                                                   stock_tpex_all_code_daily_deal_info_collect_process]
     
-    stock_tpex_all_code_daily_deal_info_collect_process >> stock_broker_inout_tpex_trigger_insert_process
-    
-    stock_broker_inout_tpex_trigger_insert_process >> stock_day_trade_collect_process
+    stock_tpex_all_code_daily_deal_info_collect_process >> stock_day_trade_collect_process
     
     stock_twse_all_code_daily_deal_info_collect_process >> stock_broker_inout_twse_collect_process
     

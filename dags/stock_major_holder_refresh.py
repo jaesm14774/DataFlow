@@ -23,7 +23,10 @@ with DAG(
         "新的一週一出現就入庫，讓點時訊號背景不必等到週一。"
     ),
     start_date=pendulum.datetime(2026, 10, 5, 9, 0, tz="Asia/Taipei"),
-    schedule=CronTriggerTimetable("0 9,15,21 * * *", timezone="Asia/Taipei"),
+    schedule=CronTriggerTimetable(
+        # Half past: the Saturday 09:00 weekly DAG writes the same table and diff table.
+        "30 9,15,21 * * *", timezone="Asia/Taipei",
+    ),
     catchup=False,
     is_paused_upon_creation=False,
     max_active_runs=1,

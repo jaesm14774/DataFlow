@@ -227,7 +227,7 @@ class StockBackUpProcess(MySQLConnection):
 
         source_table_name_list=['全證券代碼相關資料表','個股成交資訊','大戶比例','公司資訊','地緣券商資訊',
                                 '月營收資訊','融資融券','主力買賣超','三大法人買賣','個股基本指標',
-                                '券商進出_十日','券商進出總表','當沖資訊',
+                                '券商進出總表','當沖資訊',
                                 '地緣券商推薦','觀察清單']
 
         delete_table_name_list=[f'delete_{source_table_name}' for source_table_name in source_table_name_list]
@@ -267,10 +267,6 @@ class StockBackUpProcess(MySQLConnection):
             [
                 '資料日期', '證券代號', '證券名稱', '殖利率(%)', '股利年度', '本益比', '股價淨值比',
                 'create_time'
-            ],
-            [
-                '資料日期', '資料區間', '證券代號', '券商名稱', '買量', '買價', '賣量', '賣價', '買賣超',
-                '均價', '資料類型', 'create_time'
             ],
             [
                 '資料日期', '證券代號', '券商代號', '券商名稱', '買量', '買價', '賣量', '賣價', '買賣超',
@@ -768,28 +764,6 @@ class StockAllCodeDailyDealInfoCollectProcess(StockCollectLogic):
             ['證券代號','資料日期'],self._select_columns)
 
 
-class StockBrokerInOutTPEXTriggerInsertProcess(StockCollectLogic):
-    """
-    收集櫃買市場 券商分點進出 --- 無法實現
-    使用資料庫交流方式，由外面環境執行，此程序是insert trigger進資料庫
-    """
-    table_name='券商進出_trigger'
-    _diff_table_name=f'{table_name}_diff'
-    app_name='stock_tpex_broker_inout_trigger'
-        
-    def collect(self):
-        pass
-    
-    def save(self):
-        result=pd.DataFrame({
-            '市場別':'tpex',
-            'trigger_bool':1
-        },index=[0])
-        
-        self.delete_count,self.insert_count=self.replace_by_keys(result,self.table_name,self._diff_table_name,
-            ['市場別','資料日期'],['市場別'])
-
-
 class StockAllCodeStandardMetricCollectProcess(StockCollectLogic):
     """
     上市上櫃公司當日股價換算本益比、殖利率、淨值比表格(個股基本指標)
@@ -886,6 +860,9 @@ class StockDayTradeCollectProcess(StockCollectLogic):
                        '當日沖銷交易成交股數', '當日沖銷交易買進成交金額',
                        '當日沖銷交易賣出成交金額']
         d1.columns=[s.replace("'","").replace('"','').strip() for s in d1.columns]
+        missing=[c for c in select_column if c not in d1.columns]
+        if missing:
+            raise ValueError(f'[當沖資訊-上市] TWTB4U 尚未公布成交數字（缺欄位 {missing}）| date={time_format}')
         d1=d1.loc[:,select_column]
         
         #上櫃
@@ -937,41 +914,30 @@ class StockDayTradeCollectProcess(StockCollectLogic):
             
     def process(self):
         """
-        主要的資料流程
-        當沖資訊都很晚匯入資料，決定設定retry機制
+        收一次。已寫入回傳 True；官方還沒公布（或連線失敗）回傳 False，由 sensor 稍後再試。
         """
-        retry_time=4*6
-        wait_time=15*60
-        count=0
-        
-        while True:
+        published=False
+        try:
             try:
                 self.collect()
-                break
-            except Exception as e:
-                print(f'[當沖資訊] collect 失敗（將 sleep 重試）| {type(e).__name__}: {e}')
-                
-                if count >= retry_time:
-                    break
-                count+=1    
-                time.sleep(wait_time)
-        
-        try:
-            if count >= retry_time:
-                raise AssertionError('當沖資訊收集失敗')
-            if count > 0:
-                self._reconnect_db()
+            except (requests.RequestException,ValueError) as e:
+                print(f'[當沖資訊] 尚未取得，稍後再試 | {type(e).__name__}: {e}')
+                return False
+            published=True
             self.save()
             self.log_process_record()
-            
+
             self.log_record.success = 1
             print('[當沖資訊] 成功 | 已寫入 DB')
+            return True
         except Exception as e:
+            published=True
             self.log_record.raise_error(repr(e))
             print(f'[當沖資訊] 失敗 | {type(e).__name__}: {e}')
             raise e
         finally:
-            self.log_record.insert_to_log_record()
+            if published:
+                self.log_record.insert_to_log_record()
             self.end()
 
 

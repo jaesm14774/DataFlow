@@ -3108,8 +3108,27 @@ def _normalize_market_record(
             method = _first_value(raw, "預定轉讓方式及股數-轉讓方式")
             shares_raw = _first_value(raw, "預定轉讓方式及股數-轉讓股數")
             shares = parse_number(shares_raw)
+            shares_basis = "by_method"
+            if shares is None and str(method or "").strip() == "洽特定人":
+                # Negotiated sales leave the per-method count blank and only report the
+                # planned total. Gifts and trusts do too, but they are not sales, so
+                # they stay quarantined.
+                planned_parts = [
+                    parse_number(_first_value(raw, *keys))
+                    for keys in (
+                        ("預定轉讓總股數-自有持股", "預定轉讓總股數自有持股"),
+                        (
+                            "預定轉讓總股數-保留運用決定權信託股數",
+                            "預定轉讓總股數保留運用決定權信託股數",
+                        ),
+                    )
+                ]
+                if any(part is not None for part in planned_parts):
+                    shares = sum(part for part in planned_parts if part is not None)
+                    shares_basis = "planned_total"
             details = {
                 "report_type": "planned",
+                "transfer_shares_basis": shares_basis,
                 "transfer_method": method,
                 "transfer_shares_by_method": shares_raw,
                 "daily_max_transfer_shares": _first_value(
@@ -3195,6 +3214,16 @@ def _normalize_market_record(
                 f"{published_date}:{role or ''}:{method or ''}:{shares_raw or ''}:"
                 f"{details['transfer_period'] or ''}"
             )
+            if shares_basis == "planned_total":
+                # The per-method count is blank here, so two people with the same role
+                # filing on the same day would otherwise share a key and overwrite.
+                record_key += ":" + ":".join(
+                    str(details[name] or "")
+                    for name in (
+                        "planned_direct_shares", "planned_trust_shares",
+                        "current_direct_shares", "current_trust_shares",
+                    )
+                )
             event_type = "insider_transfer_planned"
             metric_name = "planned_transfer_shares_by_method"
             metric_value = shares

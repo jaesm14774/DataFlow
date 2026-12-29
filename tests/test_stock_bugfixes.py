@@ -222,7 +222,7 @@ def test_now_time_is_dynamic_and_supports_override(monkeypatch):
     assert calc.now_time == t2
 
 
-def test_day_trade_tpex_table_lookup_and_no_connection_leak(monkeypatch):
+def test_day_trade_tpex_table_lookup():
     payload = {
         "tables": [
             {"fields": ["日期", "總計"], "data": [["115/12/18", "100"]]},
@@ -240,28 +240,6 @@ def test_day_trade_tpex_table_lookup_and_no_connection_leak(monkeypatch):
         collect_logic.StockDayTradeCollectProcess._extract_tpex_day_trade_rows(
             {"tables": [{"fields": ["說明"], "data": []}]}
         )
-
-    proc = collect_logic.StockDayTradeCollectProcess.__new__(
-        collect_logic.StockDayTradeCollectProcess
-    )
-    attempts = {"n": 0, "reconnected": 0, "saved": 0, "ended": 0}
-
-    def fake_collect():
-        attempts["n"] += 1
-        if attempts["n"] < 2:
-            raise RuntimeError("not ready yet")
-
-    proc.collect = fake_collect
-    proc._reconnect_db = lambda: attempts.__setitem__("reconnected", attempts["reconnected"] + 1)
-    proc.save = lambda: attempts.__setitem__("saved", attempts["saved"] + 1)
-    proc.log_process_record = lambda: None
-    proc.end = lambda: attempts.__setitem__("ended", attempts["ended"] + 1)
-    proc.log_record = MagicMock()
-    monkeypatch.setattr(collect_logic.time, "sleep", lambda s: None)
-
-    proc.process()
-    assert attempts == {"n": 2, "reconnected": 1, "saved": 1, "ended": 1}
-    assert proc.log_record.success == 1
 
 
 def test_international_stock_consolidates_into_single_notification(monkeypatch):

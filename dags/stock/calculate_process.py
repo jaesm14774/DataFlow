@@ -12,15 +12,6 @@ def calculate_broker_recommendation():
 
     print('[stock 計算] 地緣券商當日回測任務結束')
 
-#計算十日地緣券商回測
-@task_wrapper
-def calculate_broker_ten_days_recommendation():
-    if START:
-        main_etl=StockCalculateBrokerTenDaysRecommendationProcess()
-        main_etl.process()
-
-    print('[stock 計算] 地緣券商十日回測任務結束')
-
 #地緣券商推薦名單
 @task_wrapper
 def make_broker_inout_recommendation_list():

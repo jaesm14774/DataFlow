@@ -97,7 +97,7 @@ services:
       POSTGRES_PASSWORD: airflow
       POSTGRES_DB: airflow
     ports: # 新增此區塊
-      - 5432:5432 # 將主機的 5432 連接埠映射到容器的 5432 連接埠
+      - 127.0.0.1:5432:5432 # 只開放本機連線（帳密是預設值，不可對外）
     volumes:
       - postgres-db-volume:/var/lib/postgresql/data
     healthcheck:

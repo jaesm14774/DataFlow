@@ -2929,7 +2929,9 @@ def ingest_source(source: dict[str, Any] | str) -> dict[str, Any]:
         # updated_at is the last content-change time used by point-in-time
         # signal joins. Re-polling an identical source row must not make it
         # appear newly available; observed_at below still records the latest
-        # successful observation.
+        # successful observation. MySQL applies assignments left to right, so
+        # updated_at must stay first (it compares against the old values) and
+        # must not be assigned again further down.
         upsert_sql = """
             INSERT INTO source_records (
                 source_key, source_id, record_key, record_hash, target_domain,
@@ -2964,8 +2966,7 @@ def ingest_source(source: dict[str, Any] | str) -> dict[str, Any]:
                 metric_name=VALUES(metric_name), metric_value=VALUES(metric_value),
                 value_text=VALUES(value_text), unit=VALUES(unit), currency=VALUES(currency),
                 source_url=VALUES(source_url), payload=VALUES(payload),
-                quality_status=VALUES(quality_status), observed_at=VALUES(observed_at),
-                updated_at=VALUES(updated_at)
+                quality_status=VALUES(quality_status), observed_at=VALUES(observed_at)
         """
         params = [
             (

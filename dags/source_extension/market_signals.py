@@ -699,7 +699,15 @@ def _upsert_run(cursor, *, run_key: str, source_dag_run_id: str | None,
         (run_key, source_dag_run_id, source_dag_id, scan_mode,
          started_at, started_at, started_at),
     )
-    cursor.execute("DELETE FROM market_signal_outcomes WHERE run_key=%s", (run_key,))
+    # Go through the candidates: they are indexed by run_key, the outcomes are not.
+    cursor.execute(
+        """
+        DELETE o FROM market_signal_outcomes o
+        INNER JOIN market_signal_candidates c ON c.id=o.candidate_id
+        WHERE c.run_key=%s
+        """,
+        (run_key,),
+    )
     cursor.execute("DELETE FROM market_signal_candidates WHERE run_key=%s", (run_key,))
 
 
@@ -5279,40 +5287,6 @@ def capture_market_signal_snapshot() -> dict[str, Any]:
                     f"[market signal] outcome ledger unavailable; scan remains ready "
                     f"| {type(exc).__name__}: {exc}"
                 )
-            else:
-                try:
-                    payload["family_outcome_diagnostics"] = _summarize_family_outcomes(
-                        crawler_cursor,
-                        as_of_date=outcome_as_of_date,
-                    )
-                    family_summary = payload["family_outcome_diagnostics"]
-                    print(
-                        "[market signal] family outcome diagnostics; "
-                        + json.dumps(
-                            {
-                                "status": family_summary.get("status"),
-                                "candidate_count": family_summary.get("candidate_count"),
-                                "mature_outcome_row_count": family_summary.get(
-                                    "mature_outcome_row_count"
-                                ),
-                                "family_observation_count": family_summary.get(
-                                    "family_observation_count"
-                                ),
-                                "group_count": len(family_summary.get("groups") or []),
-                            },
-                            ensure_ascii=False,
-                            default=str,
-                        )
-                    )
-                except Exception as exc:
-                    payload["family_outcome_diagnostics"] = {
-                        "status": "unavailable",
-                        "error_type": type(exc).__name__,
-                    }
-                    print(
-                        "[market signal] family outcome diagnostics unavailable "
-                        f"| {type(exc).__name__}"
-                    )
             if scan_mode == "daily":
                 try:
                     followup_time = _now_taipei()
@@ -5373,52 +5347,6 @@ def capture_market_signal_snapshot() -> dict[str, Any]:
                         "[market signal] calendar-horizon follow-ups unavailable "
                         f"| {type(exc).__name__}: {exc}"
                     )
-        if scan_mode == "daily" and metrics.get("as_of_date"):
-            try:
-                payload["backtest_diagnostics"] = summarize_daily_backtest(
-                    crawler_cursor,
-                    as_of_date=_date_only(metrics["as_of_date"]),
-                )
-                backtest_summary = payload["backtest_diagnostics"]
-                print(
-                    "[market signal] daily backtest diagnostics; "
-                    + json.dumps(
-                        {
-                            "status": backtest_summary.get("status"),
-                            "deduplicated_outcome_rows": backtest_summary.get(
-                                "deduplicated_outcome_rows"
-                            ),
-                            "settled_rows": backtest_summary.get("settled_rows"),
-                            "pending_data_rows": backtest_summary.get("pending_data_rows"),
-                            "complete_evidence_signal_dates": backtest_summary.get(
-                                "complete_evidence_signal_dates"
-                            ),
-                            "notification_delivery_group_count": len(
-                                backtest_summary.get("notification_delivery") or []
-                            ),
-                            "observed_group_count": len(
-                                backtest_summary.get("observed_policy") or []
-                            ),
-                            "threshold_group_count": len(
-                                backtest_summary.get("threshold_counterfactuals") or []
-                            ),
-                            "family_group_count": len(
-                                backtest_summary.get("family_counterfactuals") or []
-                            ),
-                        },
-                        ensure_ascii=False,
-                        default=str,
-                    )
-                )
-            except Exception as exc:
-                payload["backtest_diagnostics"] = {
-                    "status": "unavailable",
-                    "error_type": type(exc).__name__,
-                }
-                print(
-                    "[market signal] daily backtest diagnostics unavailable "
-                    f"| {type(exc).__name__}"
-                )
         return payload
     except Exception as exc:
         payload["error_message"] = f"{type(exc).__name__}: {exc}"[:1000]
@@ -5441,6 +5369,108 @@ def capture_market_signal_snapshot() -> dict[str, Any]:
         for engine in (stock_engine, crawler_engine):
             if engine:
                 engine.dispose()
+
+
+def run_daily_outcome_diagnostics() -> dict[str, Any]:
+    """Recompute the descriptive outcome diagnostics after the daily digest is out.
+
+    Both summaries read the whole outcome ledger, so their cost grows every day and
+    nothing in the digest uses them. They run last so they can never delay it.
+    """
+
+    context = get_current_context()
+    task_instance = context.get("ti")
+    payload = task_instance.xcom_pull(task_ids="capture_market_signal_snapshot") if task_instance else None
+    payload = payload if isinstance(payload, dict) else {}
+    as_of_date = _date_only(payload.get("as_of_date"))
+    if payload.get("scan_mode") != "daily" or payload.get("status") != "ready" or not as_of_date:
+        return {"status": "skipped"}
+    result: dict[str, Any] = {"status": "ready", "as_of_date": as_of_date.isoformat()}
+    connection, cursor, engine = _open_connection()
+    try:
+        if (payload.get("outcome_ledger") or {}).get("status") != "unavailable":
+            try:
+                result["family_outcome_diagnostics"] = _summarize_family_outcomes(
+                    cursor,
+                    as_of_date=as_of_date,
+                )
+                family_summary = result["family_outcome_diagnostics"]
+                print(
+                    "[market signal] family outcome diagnostics; "
+                    + json.dumps(
+                        {
+                            "status": family_summary.get("status"),
+                            "candidate_count": family_summary.get("candidate_count"),
+                            "mature_outcome_row_count": family_summary.get(
+                                "mature_outcome_row_count"
+                            ),
+                            "family_observation_count": family_summary.get(
+                                "family_observation_count"
+                            ),
+                            "group_count": len(family_summary.get("groups") or []),
+                        },
+                        ensure_ascii=False,
+                        default=str,
+                    )
+                )
+            except Exception as exc:
+                result["family_outcome_diagnostics"] = {
+                    "status": "unavailable",
+                    "error_type": type(exc).__name__,
+                }
+                print(
+                    "[market signal] family outcome diagnostics unavailable "
+                    f"| {type(exc).__name__}"
+                )
+        try:
+            result["backtest_diagnostics"] = summarize_daily_backtest(
+                cursor,
+                as_of_date=as_of_date,
+            )
+            backtest_summary = result["backtest_diagnostics"]
+            print(
+                "[market signal] daily backtest diagnostics; "
+                + json.dumps(
+                    {
+                        "status": backtest_summary.get("status"),
+                        "deduplicated_outcome_rows": backtest_summary.get(
+                            "deduplicated_outcome_rows"
+                        ),
+                        "settled_rows": backtest_summary.get("settled_rows"),
+                        "pending_data_rows": backtest_summary.get("pending_data_rows"),
+                        "complete_evidence_signal_dates": backtest_summary.get(
+                            "complete_evidence_signal_dates"
+                        ),
+                        "notification_delivery_group_count": len(
+                            backtest_summary.get("notification_delivery") or []
+                        ),
+                        "observed_group_count": len(
+                            backtest_summary.get("observed_policy") or []
+                        ),
+                        "threshold_group_count": len(
+                            backtest_summary.get("threshold_counterfactuals") or []
+                        ),
+                        "family_group_count": len(
+                            backtest_summary.get("family_counterfactuals") or []
+                        ),
+                    },
+                    ensure_ascii=False,
+                    default=str,
+                )
+            )
+        except Exception as exc:
+            result["backtest_diagnostics"] = {
+                "status": "unavailable",
+                "error_type": type(exc).__name__,
+            }
+            print(
+                "[market signal] daily backtest diagnostics unavailable "
+                f"| {type(exc).__name__}"
+            )
+        return result
+    finally:
+        connection.close()
+        engine.dispose()
 
 
 def _discord_notifier() -> DiscordNotify:
@@ -7784,7 +7814,14 @@ def _format_intraday_candidate(row: dict[str, Any]) -> dict[str, Any]:
         if kind == "insider_transfer_planned":
             facts_parts = [
                 "申報轉讓方式：" + str(transfer.get("transfer_method") or "未提供"),
-                "該方式申報股數：" + share_text(transfer.get("transfer_shares_by_method")),
+                (
+                    "預定轉讓自有／信託股數："
+                    + share_text(transfer.get("planned_direct_shares"))
+                    + " / " + share_text(transfer.get("planned_trust_shares"))
+                    if transfer.get("transfer_shares_basis") == "planned_total"
+                    else "該方式申報股數："
+                    + share_text(transfer.get("transfer_shares_by_method"))
+                ),
                 "每日申報上限：" + share_text(transfer.get("daily_max_transfer_shares")),
                 "申報前自有／信託持股："
                 + share_text(transfer.get("current_direct_shares"))

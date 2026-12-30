@@ -270,246 +270,6 @@ class StockCalculateBrokerRecommendationProcess(StockCalculateLogic):
                 ['證券代號','資料日期','券商名稱','推薦方式','買賣'],self._select_columns)
 
 
-class StockCalculateBrokerTenDaysRecommendationProcess(StockCalculateLogic):
-    """
-    地緣券商十日回測更新
-    """
-    table_name='地緣券商推薦'
-    _diff_table_name='地緣券商推薦_diff'
-    _select_columns = ['證券代號','資料日期','券商名稱','推薦方式','買賣']
-    N=10
-    buy_sell_ratio_threshold=0.01
-    amount_threshold=300
-    
-    def find_near_broker(self,b):
-        """
-        篩選每家公司對應的10公里內券商，如果沒有任一家10公里的，則找最近兩家券商作代表
-        """
-        temp=b[b.距離<10]
-        if temp.shape[0]>0:
-            return temp.drop(['證券代號'],axis=1)
-        else:
-            if b.距離.min()<25:
-                return b[b.距離 < (b.距離.min()+1)].drop(['證券代號'],axis=1)
-            else:
-                return None
-    
-    def load(self):
-        super().load()
-        
-        #公司與券商距離
-        geo_broker=pd.read_sql_query('select * from 地緣券商資訊',self.engine).drop(['id','create_time'],axis=1)
-        geo_broker=geo_broker.groupby(['證券代號']).apply(self.find_near_broker).reset_index().drop(['level_1'],axis=1)
-
-        self.company_info['已發行普通股數']=(self.company_info['已發行普通股數']/1000).round(0)
-        geo_broker_info=pd.merge(left=geo_broker,right=self.company_info,on=['證券代號','公司名稱'],how='left')
-        self.geo_broker_info=geo_broker_info
-        #扣除台北市、新北市，因為券商太過密集，無法判斷
-        except_pat='台北市|臺北市|新北市|台北縣|臺北縣|新北巿|台北巿|台北巿|北市'
-        keep_code=[i for i,s in zip(geo_broker_info.證券代號,geo_broker_info.公司地址) if not bool(re.search(string=s,
-                                                                                                pattern=except_pat))]
-        self.keep_code=keep_code
-        #也扣除外資券商
-        self.foreign_broker=['港商麥格理','東方匯理','美林','台灣摩根士丹利','美商高盛','瑞士信貸','港商德意志',
-            '港商野村','港商法國興業','花旗環球','新加坡商瑞銀','摩根大通','大和國泰','法銀巴黎','台灣巴克萊',
-            '香港上海匯豐']
-    
-    def combine_N_days_into_one(self,geo_broker_df):
-        """
-        多天合併一天 地緣多日
-        """
-        geo_broker_df=geo_broker_df.sort_values(['資料日期'])
-        tt=geo_broker_df.資料日期.iloc[0]+'~'+geo_broker_df.資料日期.iloc[-1]
-        
-        buy_sum=geo_broker_df['買量'].sum()
-        if buy_sum != 0:
-            buy_price=np.round((geo_broker_df['買量']*geo_broker_df['買價']).sum()/buy_sum,2)
-        else:
-            buy_price=0
-        
-        sell_sum=geo_broker_df['賣量'].sum()
-        if sell_sum != 0:
-            sell_price=np.round((geo_broker_df['賣量']*geo_broker_df['賣價']).sum()/sell_sum,2)
-        else:
-            sell_price=0
-        
-        total_sum=geo_broker_df['買量'].sum()-geo_broker_df['賣量'].sum()
-        if total_sum != 0 :
-            total_price=(geo_broker_df['買量']*geo_broker_df['買價']).sum()-(geo_broker_df['賣量']*geo_broker_df['賣價']).sum()
-            total_price=np.round(total_price/total_sum,2)
-        else:
-            total_price=0
-            
-        return pd.DataFrame({
-            '資料區間':tt,
-            '證券代號':geo_broker_df['證券代號'].iloc[0],
-            '券商名稱':geo_broker_df['券商名稱'].iloc[0],
-            '買量':buy_sum,
-            '買價':buy_price,
-            '賣量':sell_sum,
-            '賣價':sell_price,
-            '買賣超':total_sum,
-            '均價':total_price,
-            '資料類型':'分點'
-        },index=[0])
-        
-    def calculate_geo_broker(self,geo_broker_df,code,threshold):
-        """
-        計算地緣10日累積推薦
-        """
-        buy_r=geo_broker_df[np.logical_and(geo_broker_df.資料類型 == '分點',geo_broker_df.證券代號 == code)]. \
-            sort_values(['買賣超'],ascending=False).iloc[0:5,:]
-        sell_r=geo_broker_df[np.logical_and(geo_broker_df.資料類型 == '分點',geo_broker_df.證券代號 == code)]. \
-            sort_values(['買賣超'],ascending=False).iloc[-5:,:]
-        
-        if buy_r.shape[0] == 0:
-            return          
-        if ((buy_r.買賣超<0).sum()>0) or ((sell_r.買賣超>0).sum()<0):
-            return
-        
-        try:#當天未交易或倒閉股票
-            already_publish=self.geo_broker_info[self.geo_broker_info.證券代號 == code].已發行普通股數.iloc[0]
-        except Exception:
-            return
-        
-        if (buy_r.買賣超.iloc[0]/already_publish) <  self.buy_sell_ratio_threshold:
-            return
-        
-        temp_broker_name=self.geo_broker_info[self.geo_broker_info.證券代號 == code].券商名稱.values
-        
-        rs1=[broker_name for amount,broker_name in zip(buy_r.買賣超,buy_r.券商名稱) \
-            if broker_name in temp_broker_name and broker_name not in self.foreign_broker and \
-                amount>self.amount_threshold]
-        rs2=[broker_name for amount,broker_name in zip(sell_r.買賣超,sell_r.券商名稱) \
-            if broker_name in temp_broker_name and broker_name not in self.foreign_broker and \
-                abs(amount)>self.amount_threshold]
-        
-        if len(rs1)>0:
-            for broker_name in rs1:
-                if self.geo_broker_info[np.logical_and(self.geo_broker_info['券商名稱']==broker_name,
-                                                       self.geo_broker_info['證券代號'] == code)].距離.iloc[0]<threshold:
-                    print(f'[地緣券商-N日] 買 | 代號={code} 券商={broker_name} 距離={self.geo_broker_info[np.logical_and(self.geo_broker_info["券商名稱"]==broker_name,self.geo_broker_info["證券代號"] == code)].距離.iloc[0]}')
-                    self.recommend.append(pd.DataFrame({
-                        '資料日期':buy_r.資料日期.iloc[0],
-                        '證券代號':code,
-                        '券商名稱':broker_name,
-                        '距離':self.geo_broker_info[np.logical_and(self.geo_broker_info['券商名稱']==broker_name,
-                                                                 self.geo_broker_info['證券代號'] == code)].距離.iloc[0],
-                        '買量':buy_r[buy_r.券商名稱 == broker_name].買賣超.iloc[0],
-                        '地址':self.geo_broker_info[np.logical_and(self.geo_broker_info['券商名稱']==broker_name,
-                                                                 self.geo_broker_info['證券代號'] == code)].公司地址.iloc[0],
-                        '推薦方式':f'{self.N}日',
-                        '買賣':'買'
-                    },index=[1]))
-                else:
-                    continue
-        if len(rs2)>0:
-            for broker_name in rs2:
-                if self.geo_broker_info[np.logical_and(self.geo_broker_info['券商名稱']==broker_name,
-                                                       self.geo_broker_info['證券代號'] == code)].距離.iloc[0]<threshold:
-                    print(f'[地緣券商-N日] 賣 | 代號={code} 券商={broker_name} 距離={self.geo_broker_info[np.logical_and(self.geo_broker_info["券商名稱"]==broker_name,self.geo_broker_info["證券代號"] == code)].距離.iloc[0]}')
-                    self.recommend.append(pd.DataFrame({
-                        '資料日期':sell_r.資料日期.iloc[0],
-                        '證券代號':code,
-                        '券商名稱':broker_name,
-                        '距離':self.geo_broker_info[np.logical_and(self.geo_broker_info['券商名稱']==broker_name,
-                                                                 self.geo_broker_info['證券代號'] == code)].距離.iloc[0],
-                        '賣量':sell_r[sell_r.券商名稱 == broker_name].買賣超.iloc[0],
-                        '地址':self.geo_broker_info[np.logical_and(self.geo_broker_info['券商名稱']==broker_name,
-                                                                 self.geo_broker_info['證券代號'] == code)].公司地址.iloc[0],
-                        '推薦方式':f'{self.N}日',
-                        '買賣':'賣'
-                    },index=[1]))
-                else:
-                    continue 
-    
-    def another_calculate_and_save(self):
-        """
-        整合N天數據成唯一檔案，且N天都有買賣的股票，儲存地緣10
-        """
-        if len(self.List_Interval) == 0:
-            return
-        d=pd.read_sql_query(f"select * from 券商進出總表 where 資料日期 >= '{self.List_Interval[-1]}'"
-                             f"and 資料日期 <= '{self.List_Interval[0]}'",
-                            self.engine)
-        d['資料日期']=d['資料日期'].astype('str')
-
-        temp=d[~d.duplicated(subset=['證券代號','資料日期'])].copy()
-        temp=temp.groupby(['證券代號'])['資料日期'].count().reset_index(drop=False)
-        choose=temp[temp['資料日期'] == self.N]['證券代號'].tolist()
-        d=d[d.證券代號.isin(choose)].reset_index(drop=True)
-        d.drop(['券商代號'],axis=1,inplace=True)
-        
-        st=time.time()
-        rs=d.groupby(['證券代號','券商名稱']).apply(self.combine_N_days_into_one).reset_index(drop=True)
-        rs['資料日期']=self.List_Interval[0]
-        print(f'[地緣券商-十日] 聚合計算耗時={time.time()-st:.1f}s')
-        rs.to_sql('券商進出_十日',self.engine,if_exists='append',index=0)
-        
-    def load_and_view(self,today):
-        """
-        計算十日地緣券商名單
-        """
-        d=pd.read_sql_query(f"select * from 券商進出_十日 where 資料日期 = '{today}'",self.engine)
-        d['資料日期']=d['資料日期'].astype('str')
-        self.recommend=[]
-
-        for cc in d.證券代號.unique():
-            if cc in self.keep_code: #不在新北、台北市
-                self.calculate_geo_broker(geo_broker_df=d,code=cc,threshold=9999999)
-            else:#在台北或新北市
-                self.calculate_geo_broker(geo_broker_df=d,code=cc,threshold=2)
-        
-        if len(self.recommend) >0:
-            return pd.concat(self.recommend,axis=0)
-        else:
-            return pd.DataFrame()
-    
-    def calculate(self):
-        """
-        計算未處理的地緣10日累積推薦
-        """
-        dealt_date=pd.read_sql_query(f'select distinct 資料日期 from 地緣券商推薦',self.engine)['資料日期'].astype('str').tolist()
-        
-        List=pd.read_sql_query(self.really_date_sql,self.engine)['資料日期'].astype('str').tolist()
-        List=[t for t in List if t not in dealt_date]
-        
-        self.List_Interval=List[:self.N]
-        
-        print(f'[地緣券商-十日] 待回測日期列表（共 {len(List)} 個）={List[:5]}{"…" if len(List)>5 else ""}')
-        #地緣10推薦回測
-        RS=[]
-
-        for tt in List:
-            RS.append(self.load_and_view(today=tt))
-        
-        RS=[tmp for tmp in RS if len(tmp)>0]
-        
-        if len(RS)>0:
-            RS=pd.concat(RS,axis=0)
-            if '買量' not in RS.columns:
-                RS['買量']=np.nan
-
-            if '賣量' not in RS.columns:
-                RS['賣量']=np.nan
-            RS=RS.loc[:,['資料日期', '證券代號', '券商名稱','地址','距離','買量','賣量','推薦方式', '買賣']]
-            self.result=RS
-        else:
-            self.result=[]
-    
-    def save(self):
-        if len(self.result)>0:
-            self.replace_by_keys(self.result,self.table_name,self._diff_table_name,
-                ['證券代號','資料日期','券商名稱','推薦方式','買賣'],self._select_columns)
-    
-    def process(self):
-        self.load()
-        self.calculate()
-        self.save()
-        # self.another_calculate_and_save() #儲存最新數據進 券商進出_十日
-        self.end()      
-
-
 class StockCalculateMainForceBuySellProcess(StockCalculateLogic):
     """
     計算 主力買賣超
@@ -590,32 +350,18 @@ class StockMakeBrokerInOutRecommendationListProcess(StockCalculateLogic):
         df=df.reset_index(drop=True)
         df.loc[df.買量.isnull(),'買量']=0
         df.loc[df.賣量.isnull(),'賣量']=0
-        if df.推薦方式.iloc[0] == '10日':
-            if df.買量.sum()+df.賣量.sum()<300:
-                return None
-            else:
-                index_pos=df[df['買量'] == df['買量'].max()].index[0]
-                df.loc[index_pos,'買量']=df['買量'].sum()+df['賣量'].sum()
-                df=df.loc[[index_pos],:]
-                return df.loc[:,['券商名稱', '地址', '買量', '距離','推薦方式']]        
-        else:
-            if df.買量.sum()+df.賣量.sum()<100:
-                return None
-            else:
-                index_pos=df[df['買量'] == df['買量'].max()].index[0]
-                df.loc[index_pos,'買量']=df['買量'].sum()+df['賣量'].sum()
-                df=df.loc[[index_pos],:]
-                return df.loc[:,['券商名稱', '地址', '買量', '距離','推薦方式']]        
+        if df.買量.sum()+df.賣量.sum()<100:
+            return None
+        index_pos=df[df['買量'] == df['買量'].max()].index[0]
+        df.loc[index_pos,'買量']=df['買量'].sum()+df['賣量'].sum()
+        df=df.loc[[index_pos],:]
+        return df.loc[:,['券商名稱', '地址', '買量', '距離','推薦方式']]
     
     def load(self):
         super().load()
         temp=pd.read_sql_query("select * from 地緣券商推薦 order by 資料日期",self.engine)
         self.broker_today_df=temp[temp.推薦方式 == '當日']
         self.broker_today_df=self.broker_today_df.groupby(['資料日期','證券代號']). \
-            apply(self.exclude_broker_function).reset_index(drop=False).drop(['level_2'],axis=1)
-        
-        self.broker_ten_days_df=temp[temp.推薦方式 == '10日']
-        self.broker_ten_days_df=self.broker_ten_days_df.groupby(['資料日期','證券代號']). \
             apply(self.exclude_broker_function).reset_index(drop=False).drop(['level_2'],axis=1)
         
     def combine_code(self,df):
@@ -656,19 +402,12 @@ class StockMakeBrokerInOutRecommendationListProcess(StockCalculateLogic):
     
     def calculate(self):
         self.result1=self.make_table(df=self.broker_today_df,today=format(datetime.datetime.now(),'%Y-%m-%d'),n=6)
-        self.result2=self.make_table(df=self.broker_ten_days_df,today=format(datetime.datetime.now(),'%Y-%m-%d'),n=6)
     
     def save(self):
         if self.result1 is not None:
             self.result1['證券名稱']=self.result1['證券代號'].map(self.stock_map_dict)
             self.result1['推薦方式']='地緣今日'
             self.replace_by_keys(self.result1,self.table_name,self._diff_table_name,
-                ['證券代號','資料日期','推薦方式'],self._select_columns)
-           
-        if self.result2 is not None:
-            self.result2['證券名稱']=self.result2['證券代號'].map(self.stock_map_dict)
-            self.result2['推薦方式']='地緣10日'
-            self.replace_by_keys(self.result2,self.table_name,self._diff_table_name,
                 ['證券代號','資料日期','推薦方式'],self._select_columns)
 
 

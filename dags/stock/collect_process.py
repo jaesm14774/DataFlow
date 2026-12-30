@@ -55,14 +55,6 @@ def all_code_daily_deal_info_collect(_type):
         
     print(f'[stock DAG] 個股成交收集結束 | 市場={_type}')
 
-#tpex trigger insert
-def broker_inout_tpex_trigger_insert():
-    if START:  
-        main_etl=StockBrokerInOutTPEXTriggerInsertProcess()
-        main_etl.process()
-    
-    print('[stock DAG] 櫃買券商進出 trigger 寫入結束')
-
 #收集個股基本指標
 def all_code_standard_metric_collect():
     if START:  
@@ -73,11 +65,14 @@ def all_code_standard_metric_collect():
 
 #收集當沖資訊
 def day_trade_collect():
-    if START:  
+    """回傳 False 代表官方還沒公布，由 sensor 稍後再試。"""
+    if START:
         main_etl=StockDayTradeCollectProcess()
-        main_etl.process()
-    
+        if not main_etl.process():
+            return False
+
     print('[stock DAG] 當沖資訊收集結束')
+    return True
 
 BROKER_MIN_COMPLETE_RATIO=0.9
 

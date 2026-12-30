@@ -38,13 +38,6 @@ with DAG(
         on_failure_callback=notify.task_custom_failure_function
     )
     
-    stock_calculate_broker_ten_days_recommendation_process = PythonOperator(
-        task_id='calculate_broker_ten_days_recommendation',
-        python_callable=calculate_broker_ten_days_recommendation,
-        dag=dag,
-        on_failure_callback=notify.task_custom_failure_function
-    )
-    
     stock_make_broker_inout_recommendation_list_process = PythonOperator(
         task_id='make_broker_inout_recommendation_list',
         python_callable=make_broker_inout_recommendation_list,
@@ -52,8 +45,7 @@ with DAG(
         on_failure_callback=notify.task_custom_failure_function
     )   
 
-    stock_calculate_broker_recommendation_process >> stock_calculate_broker_ten_days_recommendation_process
-    
-    stock_calculate_broker_ten_days_recommendation_process >> stock_make_broker_inout_recommendation_list_process
+    stock_calculate_broker_recommendation_process >> stock_make_broker_inout_recommendation_list_process
+
 if __name__ == "__main__":
     dag.cli()

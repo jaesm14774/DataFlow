@@ -92,7 +92,7 @@ flowchart TD
     DAG_EC_PIT["stock_earning_call_first_seen_daily\n每日 18:00 TPE (法說首次得知快照)"]
     DAG_WK_COL["stock_collect_weekday_process\n週六 09:00 TPE"]
     DAG_WK_CAL["stock_calculate_weekday_process\n被動 Trigger (僅寫庫)"]
-    DAG_HOLDER["stock_major_holder_monday_refresh_process\n每日 09/15/21 TPE (僅週一有效)"]
+    DAG_HOLDER["stock_major_holder_monday_refresh_process\n每日 09:30/15:30/21:30 TPE"]
     DAG_GEO["stock_calculate_everyday_process\n手動觸發 (地緣券商舊版)"]
 
     T_CODE[("全證券代碼相關資料表")]
@@ -287,12 +287,12 @@ flowchart LR
   - 休市 → `stock_collect_process_is_done`
   - 開市 → `stock_all_code_info_collect` → 並行（`stock_back_up_delete_code`、`stock_renew_info_new_code`）→ `stock_three_main_investor_collect` → 兩條支線並行：
     - 上市線：`stock_twse_all_code_daily_deal_info_collect` → `stock_broker_inout_twse_collect` → `stock_broker_inout_twse_collect_second_time`，完成後分岔為 `time_sleep_function`（等至 20:00 TPE）→ `stock_all_code_standard_metric_collect` 與 `calculate_mainforce_buy_sell` → `make_mainforce_buy_sell_recommendation_list`
-    - 上櫃線：`stock_tpex_all_code_daily_deal_info_collect` → `stock_broker_inout_tpex_trigger_insert` → `stock_day_trade_collect`
+    - 上櫃線：`stock_tpex_all_code_daily_deal_info_collect` → `stock_day_trade_collect`（reschedule sensor，每 15 分鐘查一次是否公布，最多 6 小時，等待時不佔 worker）
 - **核心邏輯**：
   - 依 `holiday.taiwan` 與 `BACKFILL_DATE` 判斷是否開盤。
   - 先更新上市櫃股票與 ETF 代碼總表（`全證券代碼相關資料表`）、備份下市代碼至 `delete_*` 歸檔表、建立新上市資料，再抓三大法人買賣超，後續任務以資料庫最新三大法人日期作為 `really_date`。
-  - 上市券商分點採 TWSE `bsr` 搭配本地 Keras CNN 驗證碼辨識，完成兩輪後順帶計算上市主力買賣超；上櫃券商分點因防爬限制寫入 `券商進出_trigger` 供外部腳本觸發。
-- **目的地**：`stock` DB（`全證券代碼相關資料表`、`delete_*` 歸檔表、`三大法人買賣`、`個股成交資訊`、`券商進出總表`、`券商分點進出`、`券商進出_trigger`、`主力買賣超`、`個股基本指標`、`當沖資訊`）；失敗與首次重試告警 → Discord `程式執行狀態`。
+  - 上市券商分點採 TWSE `bsr` 搭配本地 Keras CNN 驗證碼辨識，完成兩輪後順帶計算上市主力買賣超；上櫃券商分點抓不到，已放棄。
+- **目的地**：`stock` DB（`全證券代碼相關資料表`、`delete_*` 歸檔表、`三大法人買賣`、`個股成交資訊`、`券商進出總表`、`券商分點進出`、`主力買賣超`、`個股基本指標`、`當沖資訊`）；失敗與首次重試告警 → Discord `程式執行狀態`。
 - **稽核結果**：健康（已為 `StockAllCodeDailyDealInfoCollectProcess.save()` 補上空結果 `RuntimeError` 防呆，防止全站請求失敗時假通過）。
 
 #### `stock_margin_trade_daily_process`
@@ -361,7 +361,7 @@ flowchart LR
 #### `stock_major_holder_monday_refresh_process`
 - **檔案**：`dags/stock_major_holder_refresh.py`
 - **狀態**：啟用（註：Postgres 中仍留有舊名 `stock_major_holder_refresh_process` 的 `is_active=f` 歷史紀錄）
-- **排程**：`0 9,15,21 * * *`（`Asia/Taipei` → **每日 09:00 / 15:00 / 21:00 TPE**，內部以週一與最新集保日期條件決定是否重抓）
+- **排程**：`30 9,15,21 * * *`（`Asia/Taipei` → **每日 09:30 / 15:30 / 21:30 TPE**，該週已入庫就略過；錯開半小時是因為週六 09:00 的 `stock_collect_weekday_process` 會寫同一張表）
 - **核心邏輯**：補抓週末延遲公告的集保大戶比資料，確保週一開盤前後大戶比已更新至最新一週。
 - **目的地**：`stock.大戶比`；失敗告警 → Discord `程式執行狀態`。
 - **稽核結果**：健康。
@@ -371,7 +371,7 @@ flowchart LR
 - **狀態**：啟用（排程為 `None`，僅手動執行）
 - **排程**：`None`
 - **核心邏輯**：早期地緣券商距離與每日分點異動計算（搭配 Google Maps 距離資料）。
-- **目的地**：`stock` DB 計算表（不主動推播）。
+- **目的地**：`stock` DB 計算表（不主動推播）。十日累計版已於 2026-12-30 移除（`券商進出_十日` 自 2025-04-17 起沒有新資料）。
 - **稽核結果**：定位為手動遺留計算管線，未自動排程。
 
 ---
@@ -389,6 +389,8 @@ flowchart LR
 | `source_extension_collect_weekend` | `0 8 * * 6,0`（週六日 08:00） | `intraday` | `market_signal_notify` |
 | `source_extension_collect_monthly` | `0 4 25 * *`（每月 25 日 04:00） | `monthly` | 無 |
 
+- **寫入鎖**：每個來源寫入前先取得 MySQL 具名鎖 `dataflow_source_records_write`，一次只有一個來源寫入。集保週資料約 7 萬筆、要寫約 3 分鐘，過去會讓同時寫入的來源鎖等待逾時或死結。
+
 - **目的地**：`crawler` DB（`source_records`、`source_collection_runs`、`source_registry`、`source_audit`）+ 上表下游 `TriggerDagRunOperator`；失敗告警 → Discord `程式執行狀態`。
 - **稽核結果**：2026-12 稽核修復 `twse_trading_attention_daily`（上市注意股）原 OpenAPI 端點恆回傳空白哨兵列的假通過問題，改接 TWSE 官方 RWD JSON 並加上欄位結構驗證；後續又擴充了多批 TWSE / TPEx / TAIFEX 官方缺口與上櫃季財報來源。
 
@@ -401,6 +403,7 @@ flowchart LR
   - 盤中推播預設關閉（`INTRADAY_PUSH_ENABLED = False`），盤中觸發只寫入影子候選紀錄而不發送 Discord。
   - 注意股／處置股等公告事件**不會由本 DAG 直接推播**，僅寫入資料庫並作為摘要風險背景（個別持股的處置／注意預警改由 `portfolio_data_notify` 推播）。
   - 摘要的「⚠️法說會後」標記依 `validated_condition_evaluation` 的最新結果決定列不列；條件停列、還沒有驗證結果或讀取失敗時不列。括號裡的數字只出現在持股週檢，不放進摘要。
+  - 任務順序：掃描 → 推播 → `run_daily_outcome_diagnostics`。最後一步重算全部歷史成績，只供查閱、摘要用不到，所以排在推播之後；推播失敗時不執行，整個 run 仍算失敗。
 - **目的地**：`crawler` DB（`market_signal_events`、`market_signal_runs`、`market_signal_rule_audit` 等）+ Discord `新聞即時通`；失敗告警 → Discord `程式執行狀態`。
 - **稽核結果**：健康。
 
@@ -458,7 +461,7 @@ flowchart LR
 - **檔案**：`dags/news_ch_notify.py`
 - **狀態**：啟用
 - **排程**：`30 1,4,6,10,14,22 * * *`（UTC → **09:30 / 12:30 / 14:30 / 18:30 / 22:30 / 06:30 TPE**）
-- **核心邏輯**：從 `news_ch.news` 撈取近期未推播且符合關鍵字／分類條件的新聞摘要，推送至 Discord。
+- **核心邏輯**：從 `news_ch.news` 撈取近 14 天入庫、尚未評估過且符合關鍵字／分類條件的新聞摘要，推送至 Discord。
 - **目的地**：Discord `新聞即時通`；失敗告警 → Discord `程式執行狀態`。
 - **稽核結果**：健康。
 
@@ -555,10 +558,8 @@ flowchart LR
 | `dag_id` | 檔案 | 排程 | 目的地 | 暫停原因與現況稽核 |
 |---|---|---|---|---|
 | `django_bug_notify` | `dags/django_bug_notify.py` | 依設定（暫停） | 讀 `logs.log` (`notify=0`) → Discord `程式bug權杖` | 配合外部 Django 專案使用，目前未啟用 |
-| `figurine_notification` | `dags/figurine_notify.py` | 暫停（自 2023-08-03） | Discord 公仔通知 | Shopee API 已改版（`KeyError('data')`）且呼叫缺少 `session` 參數，已棄用 |
-| `google_daily_trend` | `dags/google_trend.py` | 暫停（自 2025-02-25） | `google.daily_trend` | Google 已下線舊版 `/trends/api/dailytrends`；若未來重啟需改接官方 RSS `https://trends.google.com/trending/rss?geo=TW` |
-| `google_daily_trend_notify` | `dags/google_trend_notify.py` | 暫停 | 讀 `google.daily_trend` → Discord | 隨上游暫停；另存在 0 或 1 筆時 SQL `IN ()` / `IN (1,)` 語法缺陷，重啟前須改參數化查詢 |
-| `mojim_song_collection` | `dags/song.py` | 暫停（自 2024-06-16） | 歌詞資料表 | 魔鏡歌詞網 (`mojim.com`) 已於 2024 年 7 月永久關站，應保留停用或移除 |
+
+> 2026-12-30 移除 `figurine_notification`、`google_daily_trend`、`google_daily_trend_notify`、`mojim_song_collection`（來源已關站、下線或改版）。既有資料表與 Airflow 執行歷史保留。
 
 > 另備註：Airflow Postgres 中繼資料庫仍保留 1 筆已標記 `is_active=f` 的舊名紀錄 `stock_major_holder_refresh_process`（已更名為 `stock_major_holder_monday_refresh_process`）。
 

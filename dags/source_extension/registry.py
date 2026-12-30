@@ -28,6 +28,8 @@ from source_extension.schema import create_schema
 
 DATABASE_NAME = "crawler"
 AUTO_ENABLE_THRESHOLD = 75.0
+SOURCE_WRITE_LOCK = "dataflow_source_records_write"
+SOURCE_WRITE_LOCK_WAIT_SECONDS = 600
 SUPPORTED_SCHEDULE_HINTS = frozenset(
     {"intraday", "daily", "daily_after_close", "monthly"}
 )
@@ -2826,6 +2828,20 @@ def _defer_if_upstream_refreshing(
     }
 
 
+def _acquire_source_write_lock(cursor) -> None:
+    """Let one source write at a time; the lock is freed when the connection closes.
+
+    Each batch is one transaction holding InnoDB locks on the end of the shared
+    tables. A large batch (TDCC, ~70k rows, ~3 minutes) made parallel sources hit the
+    120 s lock-wait timeout, and small parallel batches deadlocked each other.
+    """
+
+    cursor.execute("SELECT GET_LOCK(%s, %s)", (SOURCE_WRITE_LOCK, SOURCE_WRITE_LOCK_WAIT_SECONDS))
+    row = cursor.fetchone()
+    if not row or row[0] != 1:
+        raise RuntimeError("could not acquire the source write lock")
+
+
 def ingest_source(source: dict[str, Any] | str) -> dict[str, Any]:
     if isinstance(source, dict):
         source_key = str(source.get("source_key") or "").strip()
@@ -2866,6 +2882,7 @@ def ingest_source(source: dict[str, Any] | str) -> dict[str, Any]:
         rejected_count = len(unique_records) - len(accepted)
         now = _now()
         lineage = _airflow_lineage()
+        _acquire_source_write_lock(cursor)
         existing_records: dict[str, dict[str, Any]] = {}
         record_hashes = [record["record_hash"] for record in unique_records]
         selected_columns = ", ".join(SOURCE_RECORD_VERSION_COLUMNS)

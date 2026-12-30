@@ -12,6 +12,7 @@ from lib.notify import airflow_failure_callbacks
 from source_extension.market_signals import (
     capture_market_signal_snapshot,
     notify_market_signal_snapshot,
+    run_daily_outcome_diagnostics,
 )
 
 
@@ -44,4 +45,11 @@ with DAG(
         trigger_rule=TriggerRule.ALL_DONE,
     )
 
-    capture >> notify
+    # Default trigger rule on purpose: ALL_DONE here would turn a run whose
+    # notification failed into a successful one.
+    diagnostics = PythonOperator(
+        task_id="run_daily_outcome_diagnostics",
+        python_callable=run_daily_outcome_diagnostics,
+    )
+
+    capture >> notify >> diagnostics

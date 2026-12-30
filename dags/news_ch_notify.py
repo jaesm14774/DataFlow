@@ -77,6 +77,11 @@ def _news_notify_with_engine(holdings, engine):
                    ON notified.source = tb.source
                   AND notified.article_id = tb.article_id
             WHERE notified.id IS NULL
+              -- 用 id 下界而不是直接比 created_at：晚到或缺發布時間的新聞仍會被掃到
+              AND tb.id >= COALESCE((
+                  SELECT MIN(recent.id) FROM news recent
+                  WHERE recent.created_at >= NOW() - INTERVAL 14 DAY
+              ), 0)
         ) unseen
         INNER JOIN news full ON full.id = unseen.id
     """
